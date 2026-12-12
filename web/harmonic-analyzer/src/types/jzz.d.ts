@@ -1,7 +1,11 @@
 declare module 'jzz' {
   export interface MidiOut {
+    program(channel: number, program: number | string): MidiOut;
     noteOn(channel: number, note: number, velocity?: number): MidiOut;
     noteOff(channel: number, note: number, velocity?: number): MidiOut;
+    control(channel: number, controller: number, value: number): MidiOut;
+    /** `value` is the 14-bit bend, 8192 at the centre. */
+    pitchBend(channel: number, value: number): MidiOut;
     close(): void;
   }
 

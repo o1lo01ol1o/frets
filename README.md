@@ -89,6 +89,7 @@ nix --extra-experimental-features "nix-command flakes" profile install nixpkgs#d
    full-stack
    ```
    The script builds the Haskell services (`cabal run exe:harmonic-function-server`) and the React UI (`bun run dev`). Leave this shell running; the first build may take a while as dependencies compile.
+   The backend listens on `http://localhost:8081` by default; set `PORT` before running `full-stack` to override it.
 4. When the frontend prints a URL (typically `http://localhost:5173`), open it in your browser to explore the app. Press `Ctrl+C` in the terminal to stop both servers.
 
 ## Usage
@@ -232,7 +233,15 @@ cabal test fretboard-diagram:fretboard-diagram-test
 
 ## License
 
-BSD-3-Clause
+BSD-3-Clause for the repository's own generally licensed code, except where a
+nested artifact states different terms. In particular, the
+`web/harmonic-analyzer` learnable-novelty experiments — the six-chord
+learnable-modulation corpus, the ten-chord diatonic-chart Bayesian-optimization
+study, and the five fixed-cardinality (2–6) random-only diatonicity probe — use
+a pinned reference distributed under Apache-2.0 plus the Tufts Open Source
+License Rider v.1, **Academic Use Only**. No commercial-use permission is
+asserted for those reference-derived experiments or their generated corpora;
+see `../mazzola-modulation/references/README.md`.
 
 ## Author
 

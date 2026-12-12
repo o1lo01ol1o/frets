@@ -208,15 +208,15 @@ const DEFAULT_TUNING_ID = "guitar-standard";
 
 const defaultServer = (() => {
   if (typeof window === "undefined") {
-    return "http://localhost:8080";
+    return "http://localhost:8081";
   }
   const { protocol, hostname } = window.location;
   if (protocol === "http:" || protocol === "https:") {
     const resolvedHost = hostname && hostname.trim().length > 0 ? hostname : "localhost";
     const scheme = protocol === "https:" ? "https" : "http";
-    return `${scheme}://${resolvedHost}:8080`;
+    return `${scheme}://${resolvedHost}:8081`;
   }
-  return "http://localhost:8080";
+  return "http://localhost:8081";
 })();
 
 const normalisePitchClass = (value: number): number => ((value % 12) + 12) % 12;
@@ -818,6 +818,29 @@ function App() {
         <div className="integrated-title">
           <h1>Harmonic Lab Console</h1>
           <p>Record Tonnetz gestures, inspect harmonic function, and visualise frettings in one view.</p>
+          <div className="integrated-lab-links" aria-label="Epiplexity listening experiments">
+            <a className="integrated-rhythm-link" href="/rhythm-blends">
+              Explore six playable rhythm blends
+            </a>
+            <a className="integrated-rhythm-link" href="/epiplexity">
+              Explore eight functional-harmony blends
+            </a>
+            <a className="integrated-rhythm-link" href="/epiplexity/structural">
+              Hear structure-first modulation
+            </a>
+            <a className="integrated-rhythm-link" href="/epiplexity/ten-chord-bo">
+              Compare ten-chord BO with random
+            </a>
+            <a className="integrated-rhythm-link" href="/epiplexity/bach-cem">
+              Hear full-source Bach island CEM continuations
+            </a>
+            <a className="integrated-rhythm-link" href="/epiplexity/bach-generations">
+              Hear all recent Bach generations
+            </a>
+            <a className="integrated-rhythm-link" href="/epiplexity/bach-direct-generations">
+              Hear the 23 direct-CNN Bach generations
+            </a>
+          </div>
         </div>
         <div className="integrated-controls">
           <label className="integrated-control">
@@ -826,7 +849,7 @@ function App() {
               type="url"
               value={serverUrl}
               onChange={(event) => setServerUrl(event.target.value)}
-              placeholder="http://localhost:8080"
+              placeholder="http://localhost:8081"
               spellCheck={false}
             />
           </label>

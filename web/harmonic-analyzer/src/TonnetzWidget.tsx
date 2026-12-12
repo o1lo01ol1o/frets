@@ -1,18 +1,16 @@
 import * as d3 from "d3";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import JZZ, { type MidiOpenResult, type MidiOut } from "jzz";
-import TinyDefault, { Tiny as TinyNamed } from "jzz-synth-tiny";
 import PianoRollView from "./PianoRollView";
-
-const TinyInitializer = typeof TinyNamed === "function" ? TinyNamed : TinyDefault;
-
-if (typeof window !== "undefined") {
-  try {
-    TinyInitializer(JZZ);
-  } catch (err) {
-    console.warn("Failed to initialize Tiny synth", err);
-  }
-}
+import { openWebAudioMidiOut } from "./midiSynth";
+import {
+  keyOf,
+  rememberKeys,
+  setTuning,
+  tunedNoteOff,
+  tunedNoteOn,
+  type TuningScheme
+} from "./tunedVoices";
 
 type TonnetzIntervalOption = {
   id: string;
@@ -26,8 +24,24 @@ type TonnetzStructureOptions = {
   intervals: TonnetzIntervalOption[];
 };
 
+type TonnetzTilingOption = {
+  id: string;
+  label: string;
+  /** The ids of the structures that can be put on the tiling; all of them when absent. */
+  structures?: string[];
+  /** Whether the tiling can be read at other scales. */
+  levels?: boolean;
+};
+
+type TonnetzLevelOption = {
+  value: number;
+  label: string;
+};
+
 type TonnetzOptionsResponse = {
   structures: TonnetzStructureOptions[];
+  tilings?: TonnetzTilingOption[];
+  levels?: TonnetzLevelOption[];
 };
 
 type TonnetzTilingRequest = {
@@ -35,15 +49,32 @@ type TonnetzTilingRequest = {
   interval: number[];
   degree: string;
   baseMidi?: number;
+  tiling?: string;
+  level?: number;
 };
 
 type TonnetzVertexResponse = {
   coordinate: number[];
   midi: number;
+  /** Cents the pitch lies above `midi`; zero outside pure tuning. */
+  cents?: number;
+  /** The pitch as a MIDI note number with a fraction. */
+  pitch?: number;
+  /** In pure tuning, the ratio of the pitch to the base note. */
+  ratio?: string | null;
+  /** The note equal temperament gives the corner; `midi` outside pure tuning. */
+  tempered?: number;
   pitchClass: number;
   pitchClassName: string;
   noteName: string;
   octave: number;
+  /**
+   * What follows the note's letter in the corner's name: "m" at a minor triad, the kind of
+   * chord at a seventh chord.
+   */
+  suffix?: string;
+  /** What pressing the corner sounds, where corners are keys. */
+  key?: TonnetzPolygonResponse | null;
 };
 
 type TonnetzPolygonResponse = {
@@ -51,6 +82,16 @@ type TonnetzPolygonResponse = {
   vertexCoordinates: number[][];
   pitchClasses: number[];
   midiNotes: number[];
+  cents?: number[];
+  /** The corners' pitches as MIDI note numbers with fractions. */
+  pitches?: number[];
+  /** The notes equal temperament gives the corners. */
+  tempered?: number[];
+  /**
+   * Whether the notes above are the tile's own (the notes the chords at its corners share)
+   * and not one for each corner.
+   */
+  ownNotes?: boolean;
   chord?: {
     name: string;
     aliases: string[];
@@ -71,6 +112,18 @@ type ChordNameInfo = {
   aliases: string[];
 };
 
+type SequencerPitchSnapshot = {
+  baseMidiNotes: number[];
+  midiNotes: number[];
+  labels: {
+    pitchClassNames: string[];
+    noteNames: string[];
+  };
+  chordName: string | null;
+  aliases: string[];
+  transpose: number;
+};
+
 const PITCH_CLASS_NAMES: readonly string[] = [
   "C",
   "Cs",
@@ -86,18 +139,44 @@ const PITCH_CLASS_NAMES: readonly string[] = [
   "B"
 ] as const;
 
-const normalisePitchClass = (value: number): number => ((value % 12) + 12) % 12;
+// A pitch may have a fraction (pure tuning); it is named after its nearest note.
+const normalisePitchClass = (value: number): number => ((Math.round(value) % 12) + 12) % 12;
 
 const pitchClassNameFromNumber = (value: number): string => PITCH_CLASS_NAMES[normalisePitchClass(value)];
 
 const midiToNoteName = (midi: number): string => {
   const pc = normalisePitchClass(midi);
-  const octave = Math.floor(midi / 12) - 1;
+  const octave = Math.floor(Math.round(midi) / 12) - 1;
   return `${pitchClassNameFromNumber(pc)}${octave}`;
 };
 
-const clampMidi = (note: number): number => Math.max(0, Math.min(127, Math.round(note)));
+// Keeps a pitch on the MIDI keyboard. The fraction of a pitch is its tuning and is kept;
+// `tunedNoteOn` turns it into a bend when the note is sent.
+const clampMidi = (note: number): number =>
+  Math.max(0, Math.min(127, Math.round(note * 100000) / 100000));
+const nearestMidi = (note: number): number => Math.round(clampMidi(note));
 const clampVelocity = (value: number): number => Math.max(0, Math.min(127, Math.round(value)));
+
+/**
+ * The letter equal temperament gives a corner, when it is not the letter of the note the
+ * corner sounds nearest to. Far from the start of a pure tiling the two drift apart.
+ */
+const temperedLetter = (
+  vertex: { midi: number; tempered?: number },
+  transpose: number
+): string | null =>
+  vertex.tempered == null ||
+  normalisePitchClass(vertex.tempered) === normalisePitchClass(vertex.midi)
+    ? null
+    : pitchClassNameFromNumber(vertex.tempered + transpose);
+
+/** How far a pure pitch lies from its note, as text; nothing for an untuned note. */
+const formatCents = (cents: number | undefined): string => {
+  if (cents == null || Math.abs(cents) < 0.05) {
+    return "";
+  }
+  return ` ${cents > 0 ? "+" : "\u2212"}${Math.abs(cents).toFixed(1)}\u00a2`;
+};
 
 const dedupeOrdered = <T,>(values: readonly T[]): T[] => {
   const seen = new Set<T>();
@@ -148,6 +227,10 @@ type RenderedChordEvent = {
   onsetSeconds: number;
   durationSeconds: number;
   midiNotes: number[];
+  /** The notes' pitches as MIDI note numbers with fractions. */
+  pitches?: number[];
+  /** The notes equal temperament gives the pitches. */
+  keys?: number[];
 };
 
 type TrimWindow = {
@@ -175,11 +258,87 @@ type PianoRollGridMode = "seconds" | "beat-subdivision";
 
 export type RenderedPlaybackResponse = {
   midiBase64: string;
+  /** The same recording written for an MPE receiver. */
+  midiMpeBase64?: string;
   totalSeconds: number;
   sourceTotalSeconds: number;
   window: RenderedPlaybackWindow | null;
   beatGrid: RenderedBeatGrid | null;
   events: RenderedChordEvent[];
+};
+
+type SequencerDimension = "a" | "b" | "c" | "d";
+
+type DurationSpec =
+  | string
+  | {
+      numerator: number;
+      denominator: number;
+    };
+
+type SequencerOperation = "toggle" | "union" | "difference" | "intersection";
+
+type SequencerMidiRoute = {
+  enabled: boolean;
+  note: number;
+  channel: number;
+  velocity: number;
+  gate: DurationSpec;
+};
+
+type TonnetzSequencerState = {
+  enabled: boolean;
+  selectedVertices: number[][];
+  labelVertices?: number[][];
+  coordinateMinima?: number[];
+  coordinateMaxima?: number[];
+  durations: Record<SequencerDimension, DurationSpec>;
+  gates?: Record<SequencerDimension, DurationSpec>;
+  pitchRoute: SequencerDimension[][];
+  midiRoutes: Record<SequencerDimension, SequencerMidiRoute>;
+};
+
+type SequencerOnset = {
+  beat: number;
+  vertices: number[][];
+};
+
+type SequencerOnsetSet = {
+  dimension: SequencerDimension;
+  durationBeats: number;
+  onsets: SequencerOnset[];
+};
+
+type SequencerMidiEvent = {
+  dimension: SequencerDimension;
+  onsetBeats: number;
+  durationBeats: number;
+  note: number;
+  channel: number;
+  velocity: number;
+};
+
+type SequencerPitchGateEvent = {
+  onsetBeats: number;
+  pitchSlots: number[];
+  pitchGateDurations?: Array<{ pitchSlot: number; durationBeats: number }>;
+  vertices: number[][];
+};
+
+type SequencerVertexOnsets = {
+  coordinate: number[];
+  beats: number[];
+};
+
+type TonnetzSequencerResponse = {
+  state: TonnetzSequencerState;
+  onsetSets: SequencerOnsetSet[];
+  vertexOnsets: SequencerVertexOnsets[];
+  pitchGateEvents: SequencerPitchGateEvent[];
+  pitchGateOnsets: number[];
+  midiEvents: SequencerMidiEvent[];
+  totalBeats: number;
+  activeVertices: number[][];
 };
 
 const DEGREE_OPTIONS = ["I", "II", "III", "IV", "V", "VI", "VII"] as const;
@@ -195,6 +354,61 @@ const QUANTIZATION_OPTIONS: Array<{ value: PlaybackQuantizationOption | "none"; 
   { value: "triplet", label: "Triplets" },
   { value: "sextuplet", label: "Sextuplets" }
 ] as const;
+
+const SEQUENCER_DIMENSIONS: readonly SequencerDimension[] = ["a", "b", "c", "d"] as const;
+
+const SEQUENCER_DURATION_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "whole", label: "Whole" },
+  { value: "dotted-half", label: "Dotted half" },
+  { value: "half", label: "Half" },
+  { value: "dotted-quarter", label: "Dotted quarter" },
+  { value: "quarter", label: "Quarter" },
+  { value: "dotted-eighth", label: "Dotted eighth" },
+  { value: "eighth", label: "Eighth" },
+  { value: "dotted-sixteenth", label: "Dotted sixteenth" },
+  { value: "sixteenth", label: "Sixteenth" },
+  { value: "triplet", label: "Triplet" },
+  { value: "sextuplet", label: "Sextuplet" },
+  { value: "dotted-sextuplet", label: "Dotted sextuplet" }
+] as const;
+
+const SEQUENCER_OPERATION_OPTIONS: Array<{ value: SequencerOperation; label: string }> = [
+  { value: "toggle", label: "Toggle" },
+  { value: "union", label: "Union" },
+  { value: "difference", label: "Difference" },
+  { value: "intersection", label: "Intersection" }
+] as const;
+
+const createDefaultSequencerState = (): TonnetzSequencerState => ({
+  enabled: false,
+  selectedVertices: [],
+  durations: {
+    a: "quarter",
+    b: "quarter",
+    c: "quarter",
+    d: "quarter"
+  },
+  gates: {
+    a: "sixteenth",
+    b: "sixteenth",
+    c: "sixteenth",
+    d: "sixteenth"
+  },
+  pitchRoute: [["a"], ["b"], ["c"], ["d"]],
+  midiRoutes: {
+    a: { enabled: false, note: 60, channel: 0, velocity: 100, gate: { numerator: 1, denominator: 16 } },
+    b: { enabled: false, note: 61, channel: 0, velocity: 100, gate: { numerator: 1, denominator: 16 } },
+    c: { enabled: false, note: 62, channel: 0, velocity: 100, gate: { numerator: 1, denominator: 16 } },
+    d: { enabled: false, note: 63, channel: 0, velocity: 100, gate: { numerator: 1, denominator: 16 } }
+  }
+});
+
+const createDefaultSequencerGates = (): Record<SequencerDimension, DurationSpec> => ({
+  a: "sixteenth",
+  b: "sixteenth",
+  c: "sixteenth",
+  d: "sixteenth"
+});
 
 const DEFAULT_TEMPO_BPM = 120;
 const TRIM_EPSILON = 1e-4;
@@ -238,6 +452,16 @@ const equalMidiSets = (a: number[] | null, b: number[]): boolean => {
   return a.every((value, index) => value === b[index]);
 };
 
+const equalNumberArrays = (a: number[] | undefined, b: number[]): boolean =>
+  Array.isArray(a) && a.length === b.length && a.every((value, index) => value === b[index]);
+
+const formatSequencerBeat = (beat: number): string => {
+  if (!Number.isFinite(beat)) {
+    return "";
+  }
+  return beat.toFixed(2);
+};
+
 
 type TonnetzWidgetProps = {
   serverUrl: string;
@@ -256,6 +480,10 @@ type VertexRenderDatum = {
 };
 
 type SynthStatus = "idle" | "initializing" | "ready" | "error";
+
+/** The pointer over a key: it cannot be pressed when the synth failed. */
+const keyCursor = (status: SynthStatus): string =>
+  status === "error" ? "not-allowed" : "pointer";
 
 const AUTO_MIXER_SELECTION = "__auto__";
 const NO_MIXER_SELECTION = "__none__";
@@ -276,6 +504,7 @@ export function TonnetzWidget({
   onLoopEvent
 }: TonnetzWidgetProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const sequencerContainerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const optionsAbortRef = useRef<AbortController | null>(null);
   const tilingAbortRef = useRef<AbortController | null>(null);
@@ -290,6 +519,7 @@ export function TonnetzWidget({
   const recordedChordsRef = useRef<RecordedChord[]>([]);
   const recordingStartRef = useRef<number | null>(null);
   const recordingEventsRef = useRef<RecordingEvent[]>([]);
+  const isRecordingRef = useRef(false);
   const activeChordRecordingRef = useRef<{ id: string; startedAt: number; notes: number[] } | null>(null);
   const lastRecordingRef = useRef<RecordingEvent[] | null>(null);
   const loopTimeoutsRef = useRef<number[]>([]);
@@ -316,19 +546,47 @@ export function TonnetzWidget({
   const keyboardTriggerEnabledRef = useRef(false);
   const pressedKeyboardNotesRef = useRef<Map<string, number>>(new Map());
   const activeChordNotesRef = useRef<number[]>([]);
+  const sequencerPitchNotesRef = useRef<number[]>([]);
+  const sequencerPitchSnapshotRef = useRef<SequencerPitchSnapshot | null>(null);
+  const sequencerStateRef = useRef<TonnetzSequencerState>(createDefaultSequencerState());
+  const sequencerResponseRef = useRef<TonnetzSequencerResponse | null>(null);
+  const sequencerTimeoutsRef = useRef<number[]>([]);
+  const sequencerActiveNotesRef = useRef<Array<{ note: number; channel: number }>>([]);
+  const isSequencerPlayingRef = useRef(false);
+  const sequencerIterationStartRef = useRef<number | null>(null);
+  const sequencerAnimationFrameRef = useRef<number | null>(null);
+  const sequencerActiveVertexKeysRef = useRef<Set<string>>(new Set());
+  const selectedSequencerVertexKeysRef = useRef<Set<string>>(new Set());
+  const sequencerVertexOnsetLabelsRef = useRef<Map<string, string>>(new Map());
+  const sequencerRepaintRef = useRef<(() => void) | null>(null);
 
   const [options, setOptions] = useState<TonnetzStructureOptions[]>([]);
   const [structureId, setStructureId] = useState<string | null>(null);
   const [intervalId, setIntervalId] = useState<string | null>(null);
+  const [tilingOptions, setTilingOptions] = useState<TonnetzTilingOption[]>([]);
+  const [tilingId, setTilingId] = useState<string | null>(null);
+  const [levelOptions, setLevelOptions] = useState<TonnetzLevelOption[]>([]);
+  const [level, setLevel] = useState(0);
   const [degree, setDegree] = useState<string>("I");
+  const activeTiling = tilingOptions.find((candidate) => candidate.id === tilingId) ?? null;
+  // The server says what can be put on each tiling.
+  const structureOptions = useMemo(() => {
+    const allowed = activeTiling?.structures;
+    return allowed ? options.filter((structure) => allowed.includes(structure.id)) : options;
+  }, [options, activeTiling]);
+  const tilingHasLevels = activeTiling?.levels !== false;
   const [transposeSemitones, setTransposeSemitones] = useState(0);
-  const [activeControlTab, setActiveControlTab] = useState<"structure" | "midi" | "render">("structure");
+  const [activeControlTab, setActiveControlTab] = useState<"structure" | "midi" | "render" | "sequencer">("structure");
   const [tiling, setTiling] = useState<TonnetzTilingResponse | null>(null);
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [loadingTiling, setLoadingTiling] = useState(false);
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const [tilingError, setTilingError] = useState<string | null>(null);
   const [synthStatus, setSynthStatus] = useState<SynthStatus>("idle");
+  // The picture reads the synth's state through this, so that the synth becoming ready does
+  // not redraw the picture and drop the key being held.
+  const synthStatusRef = useRef<SynthStatus>(synthStatus);
+  synthStatusRef.current = synthStatus;
   const [synthError, setSynthError] = useState<string | null>(null);
   const [synthEnabled, setSynthEnabled] = useState(true);
   const [synthVolume, setSynthVolume] = useState<number>(110);
@@ -337,6 +595,10 @@ export function TonnetzWidget({
   const [midiMixerError, setMidiMixerError] = useState<string | null>(null);
   const [availableMixerOutputs, setAvailableMixerOutputs] = useState<string[]>([]);
   const [selectedMixerOutput, setSelectedMixerOutput] = useState<string>(AUTO_MIXER_SELECTION);
+  // How tuned notes go to the external output and into the downloaded file. The built-in
+  // synth always takes Standard: it follows a wide bend less exactly.
+  const [midiTuning, setMidiTuning] = useState<TuningScheme>("standard");
+  const midiTuningRef = useRef<TuningScheme>("standard");
   const [isRecording, setIsRecording] = useState(false);
   const [recordedChords, setRecordedChords] = useState<RecordedChord[]>([]);
   const [quantizationOption, setQuantizationOption] =
@@ -361,6 +623,18 @@ export function TonnetzWidget({
   } | null>(null);
   const [activeView, setActiveView] = useState<"tonnetz" | "piano-roll">("tonnetz");
   const [loopProgress, setLoopProgress] = useState(0);
+  const [sequencerState, setSequencerState] = useState<TonnetzSequencerState>(() =>
+    createDefaultSequencerState()
+  );
+  const [sequencerResponse, setSequencerResponse] = useState<TonnetzSequencerResponse | null>(null);
+  const [sequencerOperation, setSequencerOperation] = useState<SequencerOperation>("toggle");
+  const [sequencerError, setSequencerError] = useState<string | null>(null);
+  const [isSequencerApplying, setIsSequencerApplying] = useState(false);
+  const [isSequencerPlaying, setIsSequencerPlaying] = useState(false);
+  const [sequencerProgress, setSequencerProgress] = useState(0);
+  const [sequencerActiveVertexKeys, setSequencerActiveVertexKeys] = useState<Set<string>>(
+    () => new Set()
+  );
   const previousTransposeRef = useRef(transposeSemitones);
   const synthVolumeRef = useRef(synthVolume);
 
@@ -395,6 +669,18 @@ export function TonnetzWidget({
     }
   }, [renderedPlayback]);
 
+  useEffect(() => {
+    sequencerStateRef.current = sequencerState;
+  }, [sequencerState]);
+
+  useEffect(() => {
+    sequencerResponseRef.current = sequencerResponse;
+    if (!sequencerResponse) {
+      setSequencerProgress(0);
+      setSequencerActiveVertexKeys(new Set());
+    }
+  }, [sequencerResponse]);
+
   const pianoRollEvents = useMemo(
     () => (renderedPlayback?.events ?? []).map((event) => ({
       ...event,
@@ -402,6 +688,56 @@ export function TonnetzWidget({
     })),
     [renderedPlayback]
   );
+  // The recording as a file, written the way the tuning setting says.
+  const midiDownload = useMemo(() => {
+    if (!renderedPlayback?.midiBase64) {
+      return null;
+    }
+    const mpe = midiTuning === "mpe" && renderedPlayback.midiMpeBase64 != null;
+    return {
+      href: `data:audio/midi;base64,${
+        mpe ? renderedPlayback.midiMpeBase64 : renderedPlayback.midiBase64
+      }`,
+      fileName: mpe ? "tonnetz-loop-mpe.mid" : "tonnetz-loop.mid",
+      label: mpe ? "Download MIDI (MPE)" : "Download MIDI"
+    };
+  }, [renderedPlayback, midiTuning]);
+
+  // Tell the note sender which note equal temperament gives each pitch on show. An MPE
+  // receiver is sent that note, with the drift as its bend.
+  useEffect(() => {
+    if (!tiling) {
+      return;
+    }
+    rememberKeys(
+      tiling.vertices
+        .filter((vertex) => vertex.pitch != null && vertex.tempered != null)
+        .map(
+          (vertex) =>
+            [clampMidi(vertex.pitch! + transposeSemitones), vertex.tempered! + transposeSemitones] as const
+        )
+    );
+  }, [tiling, transposeSemitones]);
+  useEffect(() => {
+    rememberKeys(
+      (renderedPlayback?.events ?? []).flatMap((event) =>
+        (event.pitches ?? []).flatMap((pitch, index) => {
+          const key = event.keys?.[index];
+          return key == null ? [] : [[clampMidi(pitch), key] as const];
+        })
+      )
+    );
+  }, [renderedPlayback]);
+
+  // Changing the scheme stops what is sounding on the external output: the two schemes use
+  // its channels differently.
+  useEffect(() => {
+    midiTuningRef.current = midiTuning;
+    if (midiMixerOutRef.current) {
+      setTuning(midiMixerOutRef.current, midiTuning);
+    }
+  }, [midiTuning]);
+
   const totalPlaybackSeconds = renderedPlayback?.totalSeconds ?? 0;
   const hasRenderedPlayback = renderedPlayback != null;
   const synthStatusDescription = synthEnabled
@@ -427,7 +763,7 @@ export function TonnetzWidget({
             : "Idle";
 
   useEffect(() => {
-    if (!hasRenderedPlayback && activeView !== "tonnetz") {
+    if (!hasRenderedPlayback && activeView === "piano-roll") {
       setActiveView("tonnetz");
     }
   }, [hasRenderedPlayback, activeView]);
@@ -438,6 +774,7 @@ export function TonnetzWidget({
 
   useEffect(() => {
     onRecordingStateChange?.(isRecording);
+    isRecordingRef.current = isRecording;
   }, [isRecording, onRecordingStateChange]);
 
   const emitRecordedStack = useCallback(
@@ -455,7 +792,13 @@ export function TonnetzWidget({
           new Set(entry.midiNotes.map((value) => normalisePitchClass(value)))
         ).sort((a, b) => a - b)
       );
-      onRecordedStack({ chords, progression, baseProgression });
+      // Other parts of the app take whole notes: a pure pitch goes as its nearest note.
+      const wholeNoteChords = chords.map((entry) => ({
+        ...entry,
+        baseMidiNotes: entry.baseMidiNotes.map(nearestMidi),
+        midiNotes: entry.midiNotes.map(nearestMidi)
+      }));
+      onRecordedStack({ chords: wholeNoteChords, progression, baseProgression });
     },
     [onRecordedStack]
   );
@@ -486,7 +829,7 @@ export function TonnetzWidget({
     outputs.forEach((out) => {
       active.forEach((note) => {
         try {
-          out.noteOff(MIDI_CHANNEL, clampMidi(note));
+          tunedNoteOff(out, MIDI_CHANNEL, clampMidi(note));
         } catch {
           /* ignore */
         }
@@ -610,6 +953,7 @@ export function TonnetzWidget({
           })
           .and(function (this: MidiOut) {
             midiMixerOutRef.current = this;
+            setTuning(this, midiTuningRef.current);
             midiMixerOpenPromiseRef.current = null;
             captureOutputs();
             setAvailableMixerOutputs([...discoveredOutputs]);
@@ -652,46 +996,25 @@ export function TonnetzWidget({
     }
     setSynthStatus("initializing");
     setSynthError(null);
-    try {
-      JZZ.synth.Tiny.register("Web Audio");
-    } catch {
-      /* ignore duplicate registration */
-    }
-    const engine = JZZ();
-    const promise = new Promise<MidiOut | null>((resolve) => {
-      const attempts: Array<string | undefined> = ["Web Audio", undefined];
-      let idx = 0;
-      let lastError: unknown = null;
-      const tryNext = () => {
-        if (idx >= attempts.length) {
-          midiOpenPromiseRef.current = null;
-          setSynthStatus("error");
-          const message =
-            typeof lastError === "string"
-              ? lastError
-              : lastError instanceof Error
-                ? lastError.message
-                : "Unable to open MIDI output";
-          setSynthError(message);
-          resolve(null);
-          return;
-        }
-        const name = attempts[idx++];
-        const opener = name ? engine.openMidiOut(name) : engine.openMidiOut();
-        opener
-          .or((error) => {
-            lastError = error;
-            tryNext();
-          })
-          .and(function (this: MidiOut) {
-            midiOutRef.current = this;
-            midiOpenPromiseRef.current = null;
-            setSynthStatus("ready");
-            resolve(this);
-          });
-      };
-      tryNext();
-    });
+    const promise = openWebAudioMidiOut()
+      .then((output) => {
+        midiOutRef.current = output;
+        midiOpenPromiseRef.current = null;
+        setSynthStatus("ready");
+        return output;
+      })
+      .catch((reason: unknown) => {
+        midiOpenPromiseRef.current = null;
+        setSynthStatus("error");
+        const message =
+          typeof reason === "string"
+            ? reason
+            : reason instanceof Error
+              ? reason.message
+              : "Unable to open MIDI output";
+        setSynthError(message);
+        return null;
+      });
     midiOpenPromiseRef.current = promise;
     return promise;
   }, [synthEnabled]);
@@ -775,7 +1098,7 @@ export function TonnetzWidget({
       if (synthOutput) {
         clampedNotes.forEach((note) => {
           try {
-            synthOutput.noteOn(MIDI_CHANNEL, note, clampVelocity(synthVolume));
+            tunedNoteOn(synthOutput, MIDI_CHANNEL, note, clampVelocity(synthVolume));
           } catch {
             /* ignore */
           }
@@ -784,7 +1107,7 @@ export function TonnetzWidget({
       if (mixerOutput) {
         clampedNotes.forEach((note) => {
           try {
-            mixerOutput.noteOn(MIDI_CHANNEL, note, 110);
+            tunedNoteOn(mixerOutput, MIDI_CHANNEL, note, 110);
           } catch {
             /* ignore */
           }
@@ -813,8 +1136,7 @@ export function TonnetzWidget({
       }
       if (synthEnabledRef.current && midiOutRef.current) {
         try {
-          midiOutRef.current.noteOn(
-            MIDI_CHANNEL,
+          tunedNoteOn(midiOutRef.current, MIDI_CHANNEL,
             midiNote,
             clampVelocity(synthVolumeRef.current)
           );
@@ -824,7 +1146,7 @@ export function TonnetzWidget({
       }
       if (midiMixerOutRef.current) {
         try {
-          midiMixerOutRef.current.noteOn(MIDI_CHANNEL, midiNote, 110);
+          tunedNoteOn(midiMixerOutRef.current, MIDI_CHANNEL, midiNote, 110);
         } catch {
           /* ignore */
         }
@@ -842,14 +1164,14 @@ export function TonnetzWidget({
     const midiNote = clampMidi(note);
     if (synthEnabledRef.current && midiOutRef.current) {
       try {
-        midiOutRef.current.noteOff(MIDI_CHANNEL, midiNote);
+        tunedNoteOff(midiOutRef.current, MIDI_CHANNEL, midiNote);
       } catch {
         /* ignore */
       }
     }
     if (midiMixerOutRef.current) {
       try {
-        midiMixerOutRef.current.noteOff(MIDI_CHANNEL, midiNote);
+        tunedNoteOff(midiMixerOutRef.current, MIDI_CHANNEL, midiNote);
       } catch {
         /* ignore */
       }
@@ -877,18 +1199,28 @@ export function TonnetzWidget({
     loopTimeoutsRef.current = [];
   }, []);
 
+  const clearSequencerTimeouts = useCallback(() => {
+    sequencerTimeoutsRef.current.forEach((identifier) => {
+      window.clearTimeout(identifier);
+    });
+    sequencerTimeoutsRef.current = [];
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!keyboardTriggerEnabledRef.current) {
-        return;
-      }
-      if (!pointerActiveRef.current) {
-        return;
-      }
+	      if (!keyboardTriggerEnabledRef.current) {
+	        return;
+	      }
+	      if (sequencerStateRef.current.enabled) {
+	        return;
+	      }
+	      if (!pointerActiveRef.current) {
+	        return;
+	      }
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
@@ -1006,7 +1338,7 @@ export function TonnetzWidget({
       playback.events.forEach((event, eventIndex) => {
         const onsetMs = event.onsetSeconds * 1000;
         const durationMs = event.durationSeconds * 1000;
-        const notes = event.midiNotes.map(clampMidi);
+        const notes = (event.pitches ?? event.midiNotes).map(clampMidi);
         queueTimeout(onsetMs, () => {
           if (!isLoopingRef.current) {
             return;
@@ -1016,14 +1348,14 @@ export function TonnetzWidget({
           notes.forEach((note) => {
             if (synthEnabledRef.current && activeSynthOut) {
               try {
-                activeSynthOut.noteOn(MIDI_CHANNEL, note, clampVelocity(synthVolume));
+                tunedNoteOn(activeSynthOut, MIDI_CHANNEL, note, clampVelocity(synthVolume));
               } catch {
                 /* ignore */
               }
             }
             if (activeMixerOut) {
               try {
-                activeMixerOut.noteOn(MIDI_CHANNEL, note, 110);
+                tunedNoteOn(activeMixerOut, MIDI_CHANNEL, note, 110);
               } catch {
                 /* ignore */
               }
@@ -1035,14 +1367,14 @@ export function TonnetzWidget({
           notes.forEach((note) => {
             if (synthEnabledRef.current && activeSynthOut) {
               try {
-                activeSynthOut.noteOff(MIDI_CHANNEL, note);
+                tunedNoteOff(activeSynthOut, MIDI_CHANNEL, note);
               } catch {
                 /* ignore */
               }
             }
             if (activeMixerOut) {
               try {
-                activeMixerOut.noteOff(MIDI_CHANNEL, note);
+                tunedNoteOff(activeMixerOut, MIDI_CHANNEL, note);
               } catch {
                 /* ignore */
               }
@@ -1086,7 +1418,7 @@ export function TonnetzWidget({
       outputs.forEach((out) => {
         loopActiveNotesRef.current.forEach((note) => {
           try {
-            out.noteOff(MIDI_CHANNEL, note);
+            tunedNoteOff(out, MIDI_CHANNEL, note);
           } catch {
             /* ignore */
           }
@@ -1107,9 +1439,422 @@ export function TonnetzWidget({
     setLoopProgress(0);
   }, [clearLoopTimeouts, setLoopProgress, stopChord]);
 
+  const updateSequencerProgress = useCallback(() => {
+    const response = sequencerResponseRef.current;
+    if (!response || !isSequencerPlayingRef.current) {
+      if (sequencerAnimationFrameRef.current != null) {
+        window.cancelAnimationFrame(sequencerAnimationFrameRef.current);
+        sequencerAnimationFrameRef.current = null;
+      }
+      setSequencerProgress(0);
+      return;
+    }
+    const secondsPerBeat = 60 / Math.max(20, Math.min(400, tempoBpm || DEFAULT_TEMPO_BPM));
+    const totalSeconds = Math.max(response.totalBeats * secondsPerBeat, 0.001);
+    const iterationStart = sequencerIterationStartRef.current;
+    if (iterationStart == null) {
+      sequencerIterationStartRef.current = performance.now();
+      setSequencerProgress(0);
+    } else {
+      const elapsedSeconds = (performance.now() - iterationStart) / 1000;
+      setSequencerProgress(Math.min(1, elapsedSeconds / totalSeconds));
+    }
+    sequencerAnimationFrameRef.current = window.requestAnimationFrame(updateSequencerProgress);
+  }, [tempoBpm]);
+
+  const stopSequencerPlayback = useCallback(() => {
+    isSequencerPlayingRef.current = false;
+    clearSequencerTimeouts();
+    setIsSequencerPlaying(false);
+    const outputs = [midiOutRef.current, midiMixerOutRef.current].filter(
+      (candidate): candidate is MidiOut => candidate != null
+    );
+    if (outputs.length > 0 && sequencerActiveNotesRef.current.length > 0) {
+      outputs.forEach((out) => {
+        sequencerActiveNotesRef.current.forEach(({ note, channel }) => {
+          try {
+            tunedNoteOff(out, channel, clampMidi(note));
+          } catch {
+            /* ignore */
+          }
+        });
+      });
+    }
+    sequencerActiveNotesRef.current = [];
+    if (sequencerAnimationFrameRef.current != null) {
+      window.cancelAnimationFrame(sequencerAnimationFrameRef.current);
+      sequencerAnimationFrameRef.current = null;
+    }
+    sequencerIterationStartRef.current = null;
+    setSequencerProgress(0);
+    setSequencerActiveVertexKeys(new Set());
+  }, [clearSequencerTimeouts]);
+
+  const currentPitchGateSnapshot = useCallback((): SequencerPitchSnapshot | null => {
+    const sequencerPitchNotes = sequencerPitchNotesRef.current.map(clampMidi);
+    const activeNotes =
+      sequencerStateRef.current.enabled && sequencerPitchNotes.length > 0
+        ? sequencerPitchNotes
+        : activeMidiRef.current?.map(clampMidi) ?? [];
+    if (activeNotes.length === 0) {
+      return null;
+    }
+    const snapshot = sequencerPitchSnapshotRef.current;
+    const transpose = snapshot?.transpose ?? transposeSemitones;
+    return {
+      baseMidiNotes: activeNotes.map((note) => clampMidi(note - transpose)),
+      midiNotes: activeNotes,
+      labels: {
+        pitchClassNames: dedupeOrdered(activeNotes.map((note) => pitchClassNameFromNumber(note))),
+        noteNames: dedupeOrdered(activeNotes.map((note) => midiToNoteName(note)))
+      },
+      chordName: snapshot?.chordName ?? null,
+      aliases: snapshot?.aliases ?? [],
+      transpose
+    };
+  }, [transposeSemitones]);
+
+  const recordSequencerPitchGate = useCallback((scheduledAt: number, durationMs: number, snapshot: SequencerPitchSnapshot) => {
+    if (!isRecordingRef.current) {
+      return;
+    }
+    const startTime = recordingStartRef.current;
+    if (startTime == null || !snapshot || snapshot.midiNotes.length === 0) {
+      return;
+    }
+    const id = `seq-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const onset = Math.max(0, scheduledAt - startTime);
+    const duration = Math.max(10, durationMs);
+    const entry: RecordedChord = {
+      id,
+      baseMidiNotes: snapshot.baseMidiNotes.map(clampMidi),
+      midiNotes: snapshot.midiNotes.map(clampMidi),
+      pitchClassNames: [...snapshot.labels.pitchClassNames],
+      noteNames: [...snapshot.labels.noteNames],
+      chordName: snapshot.chordName,
+      aliases: [...snapshot.aliases],
+      transpose: snapshot.transpose
+    };
+    setRecordedChords((prev) => [...prev, entry]);
+    recordingEventsRef.current.push({
+      type: "chord-on",
+      at: onset,
+      id,
+      notes: entry.midiNotes
+    });
+    recordingEventsRef.current.push({
+      type: "chord-off",
+      at: onset + duration,
+      id
+    });
+  }, []);
+
+  const selectSequencerPitchSlots = useCallback(
+    (snapshot: SequencerPitchSnapshot, pitchSlots: number[]): SequencerPitchSnapshot | null => {
+      const slots = Array.from(
+        new Set(
+          pitchSlots
+            .map((slot) => Math.round(slot))
+            .filter((slot) => slot >= 0 && slot < snapshot.midiNotes.length)
+        )
+      ).sort((a, b) => a - b);
+      if (slots.length === 0) {
+        return null;
+      }
+      const midiNotes = slots.map((slot) => clampMidi(snapshot.midiNotes[slot]!));
+      const baseMidiNotes = slots.map((slot) =>
+        clampMidi(snapshot.baseMidiNotes[slot] ?? snapshot.midiNotes[slot]! - snapshot.transpose)
+      );
+      return {
+        baseMidiNotes,
+        midiNotes,
+        labels: {
+          pitchClassNames: dedupeOrdered(midiNotes.map((note) => pitchClassNameFromNumber(note))),
+          noteNames: dedupeOrdered(midiNotes.map((note) => midiToNoteName(note)))
+        },
+        chordName: slots.length === snapshot.midiNotes.length ? snapshot.chordName : null,
+        aliases: slots.length === snapshot.midiNotes.length ? [...snapshot.aliases] : [],
+        transpose: snapshot.transpose
+      };
+    },
+    []
+  );
+
+  const scheduleSequencerPlayback = useCallback(
+    async (response: TonnetzSequencerResponse) => {
+      const totalBeats = response.totalBeats;
+      if (totalBeats <= 0) {
+        setSequencerError("Select sequencer vertices before playback.");
+        isSequencerPlayingRef.current = false;
+        setIsSequencerPlaying(false);
+        return;
+      }
+      let synthOut: MidiOut | null = null;
+      let mixerOut: MidiOut | null = null;
+      try {
+        [synthOut, mixerOut] = await Promise.all([ensureMidiOut(), ensureMidiMixerOut()]);
+      } catch {
+        setSequencerError("Sequencer is looping without an available MIDI output.");
+      }
+      if (!isSequencerPlayingRef.current) {
+        return;
+      }
+      const activeSynthOut = synthEnabledRef.current ? synthOut : null;
+      const activeMixerOut = mixerOut ?? null;
+      if (!activeSynthOut && !activeMixerOut) {
+        setSequencerError("Sequencer is looping without an available MIDI output.");
+      }
+      sequencerIterationStartRef.current = performance.now();
+      setSequencerProgress(0);
+      const secondsPerBeat = 60 / Math.max(20, Math.min(400, tempoBpm || DEFAULT_TEMPO_BPM));
+      const queueTimeout = (delayMs: number, action: () => void) => {
+        const id = window.setTimeout(() => {
+          sequencerTimeoutsRef.current = sequencerTimeoutsRef.current.filter(
+            (identifier) => identifier !== id
+          );
+          action();
+        }, Math.max(0, delayMs));
+        sequencerTimeoutsRef.current.push(id);
+      };
+      // Keep every vertex lit for the full duration of its onset's gate. A
+      // reference count lets overlapping onsets (across dimensions) that share a
+      // vertex hold it lit until the last one releases, so the highlighted set
+      // is the union of everything sounding at the current time.
+      const activeVertexCounts = new Map<string, number>();
+      const commitActiveVertices = () => {
+        const keys = new Set<string>();
+        activeVertexCounts.forEach((count, key) => {
+          if (count > 0) {
+            keys.add(key);
+          }
+        });
+        setSequencerActiveVertexKeys(keys);
+      };
+      const gateVerticesOn = (vertices: number[][]) => {
+        vertices.forEach((coord) => {
+          const key = coordinateKey(coord);
+          activeVertexCounts.set(key, (activeVertexCounts.get(key) ?? 0) + 1);
+        });
+        commitActiveVertices();
+      };
+      const gateVerticesOff = (vertices: number[][]) => {
+        vertices.forEach((coord) => {
+          const key = coordinateKey(coord);
+          const next = (activeVertexCounts.get(key) ?? 0) - 1;
+          if (next > 0) {
+            activeVertexCounts.set(key, next);
+          } else {
+            activeVertexCounts.delete(key);
+          }
+        });
+        commitActiveVertices();
+      };
+
+      // Highlight the GLOBAL onset pattern: every lattice vertex (from
+      // vertexOnsets, computed over all label vertices) lights at the time it
+      // *would* trigger if it were selected — selection-independent — so the
+      // pattern of the whole tonnetz at the current time is visible. Each light
+      // is held for one finest-grid step (the smallest dimension duration) so
+      // the sweep tiles without gaps or overlap.
+      const dimensionGateBeats = response.onsetSets
+        .map((onsetSet) => onsetSet.durationBeats)
+        .filter((beats) => beats > 0);
+      const gateBeats = dimensionGateBeats.length > 0 ? Math.min(...dimensionGateBeats) : 1;
+      const gateMs = Math.max(40, gateBeats * secondsPerBeat * 1000);
+      response.vertexOnsets.forEach((vertexOnset) => {
+        const coords = [vertexOnset.coordinate];
+        vertexOnset.beats.forEach((beat) => {
+          const onsetMs = beat * secondsPerBeat * 1000;
+          queueTimeout(onsetMs, () => {
+            if (!isSequencerPlayingRef.current) {
+              return;
+            }
+            gateVerticesOn(coords);
+          });
+          queueTimeout(onsetMs + gateMs, () => {
+            if (!isSequencerPlayingRef.current) {
+              return;
+            }
+            gateVerticesOff(coords);
+          });
+        });
+      });
+
+      response.midiEvents.forEach((event) => {
+        const note = clampMidi(event.note);
+        const channel = Math.max(0, Math.min(15, Math.round(event.channel)));
+        const velocity = clampVelocity(event.velocity);
+        const onsetMs = event.onsetBeats * secondsPerBeat * 1000;
+        const durationMs = Math.max(10, event.durationBeats * secondsPerBeat * 1000);
+        queueTimeout(onsetMs, () => {
+          if (!isSequencerPlayingRef.current) {
+            return;
+          }
+          if (activeSynthOut && synthEnabledRef.current) {
+            try {
+              tunedNoteOn(activeSynthOut, channel, note, velocity);
+            } catch {
+              /* ignore */
+            }
+          }
+          if (activeMixerOut) {
+            try {
+              tunedNoteOn(activeMixerOut, channel, note, velocity);
+            } catch {
+              /* ignore */
+            }
+          }
+          sequencerActiveNotesRef.current.push({ note, channel });
+        });
+        queueTimeout(onsetMs + durationMs, () => {
+          if (activeSynthOut && synthEnabledRef.current) {
+            try {
+              tunedNoteOff(activeSynthOut, channel, note);
+            } catch {
+              /* ignore */
+            }
+          }
+          if (activeMixerOut) {
+            try {
+              tunedNoteOff(activeMixerOut, channel, note);
+            } catch {
+              /* ignore */
+            }
+          }
+          sequencerActiveNotesRef.current = sequencerActiveNotesRef.current.filter(
+            (entry) => entry.note !== note || entry.channel !== channel
+          );
+        });
+      });
+
+      const pitchGateMs = Math.max(20, secondsPerBeat / 16 * 1000);
+      const responsePitchGateEvents = response.pitchGateEvents ?? [];
+      const pitchGateEvents =
+        responsePitchGateEvents.length > 0
+          ? responsePitchGateEvents
+          : response.pitchGateOnsets.map((beat) => ({
+              onsetBeats: beat,
+              pitchSlots: [0, 1, 2, 3],
+              pitchGateDurations: [],
+              vertices: []
+            }));
+      pitchGateEvents.forEach((event) => {
+        const onsetMs = event.onsetBeats * secondsPerBeat * 1000;
+        const scheduledAt = (sequencerIterationStartRef.current ?? performance.now()) + onsetMs;
+        let triggeredPitchNotes: Array<{ note: number; durationMs: number }> = [];
+        queueTimeout(onsetMs, () => {
+          if (!isSequencerPlayingRef.current) {
+            return;
+          }
+          const pitchSnapshot = currentPitchGateSnapshot();
+          const routedSnapshot = pitchSnapshot
+            ? selectSequencerPitchSlots(pitchSnapshot, event.pitchSlots)
+            : null;
+          const pitchNotes = routedSnapshot?.midiNotes.map(clampMidi) ?? [];
+          if (!routedSnapshot || pitchNotes.length === 0) {
+            return;
+          }
+          const durationBySlot = new Map(
+            (event.pitchGateDurations ?? []).map((entry) => [
+              Math.round(entry.pitchSlot),
+              Math.max(10, entry.durationBeats * secondsPerBeat * 1000)
+            ])
+          );
+          const slots = Array.from(
+            new Set(
+              event.pitchSlots
+                .map((slot) => Math.round(slot))
+                .filter((slot) => slot >= 0)
+            )
+          ).sort((a, b) => a - b);
+          const longestDurationMs = Math.max(
+            pitchGateMs,
+            ...slots.map((slot) => durationBySlot.get(slot) ?? pitchGateMs)
+          );
+          triggeredPitchNotes = pitchNotes.map((note, index) => ({
+            note,
+            durationMs: durationBySlot.get(slots[index] ?? -1) ?? pitchGateMs
+          }));
+          recordSequencerPitchGate(scheduledAt, longestDurationMs, routedSnapshot);
+          triggeredPitchNotes.forEach(({ note, durationMs }) => {
+            if (activeSynthOut && synthEnabledRef.current) {
+              try {
+                tunedNoteOn(activeSynthOut, MIDI_CHANNEL, note, clampVelocity(synthVolumeRef.current));
+              } catch {
+                /* ignore */
+              }
+            }
+            if (activeMixerOut) {
+              try {
+                tunedNoteOn(activeMixerOut, MIDI_CHANNEL, note, 110);
+              } catch {
+                /* ignore */
+              }
+            }
+            sequencerActiveNotesRef.current.push({ note, channel: MIDI_CHANNEL });
+            queueTimeout(onsetMs + durationMs, () => {
+              if (activeSynthOut && synthEnabledRef.current) {
+                try {
+                  tunedNoteOff(activeSynthOut, MIDI_CHANNEL, note);
+                } catch {
+                  /* ignore */
+                }
+              }
+              if (activeMixerOut) {
+                try {
+                  tunedNoteOff(activeMixerOut, MIDI_CHANNEL, note);
+                } catch {
+                  /* ignore */
+                }
+              }
+              sequencerActiveNotesRef.current = sequencerActiveNotesRef.current.filter(
+                (entry) => entry.channel !== MIDI_CHANNEL || entry.note !== note
+              );
+            });
+          });
+        });
+      });
+
+      queueTimeout(totalBeats * secondsPerBeat * 1000, () => {
+        if (!isSequencerPlayingRef.current) {
+          return;
+        }
+        void scheduleSequencerPlayback(sequencerResponseRef.current ?? response);
+      });
+    },
+    [
+      currentPitchGateSnapshot,
+      ensureMidiMixerOut,
+      ensureMidiOut,
+      recordSequencerPitchGate,
+      selectSequencerPitchSlots,
+      tempoBpm
+    ]
+  );
+
+  const startSequencerPlayback = useCallback(
+    (response: TonnetzSequencerResponse) => {
+      stopLoopPlayback();
+      stopSequencerPlayback();
+      setSequencerError(null);
+      isSequencerPlayingRef.current = true;
+      setIsSequencerPlaying(true);
+      sequencerResponseRef.current = response;
+      sequencerIterationStartRef.current = performance.now();
+      setSequencerProgress(0);
+      if (sequencerAnimationFrameRef.current != null) {
+        window.cancelAnimationFrame(sequencerAnimationFrameRef.current);
+      }
+      sequencerAnimationFrameRef.current = window.requestAnimationFrame(updateSequencerProgress);
+      void scheduleSequencerPlayback(response);
+    },
+    [scheduleSequencerPlayback, stopLoopPlayback, stopSequencerPlayback, updateSequencerProgress]
+  );
+
   const startLoopPlayback = useCallback(
     (playback: RenderedPlaybackResponse) => {
       stopLoopPlayback();
+      stopSequencerPlayback();
       isLoopingRef.current = true;
       setIsLooping(true);
       setPlaybackError(null);
@@ -1122,7 +1867,7 @@ export function TonnetzWidget({
       loopAnimationFrameRef.current = window.requestAnimationFrame(updateLoopProgress);
       void scheduleLoopPlayback(playback);
     },
-    [scheduleLoopPlayback, setLoopProgress, setPlaybackError, stopLoopPlayback, updateLoopProgress]
+    [scheduleLoopPlayback, setLoopProgress, setPlaybackError, stopLoopPlayback, stopSequencerPlayback, updateLoopProgress]
   );
 
   const handleLoopPlay = useCallback(() => {
@@ -1213,8 +1958,9 @@ export function TonnetzWidget({
   useEffect(() => {
     return () => {
       stopLoopPlayback();
+      stopSequencerPlayback();
     };
-  }, [stopLoopPlayback]);
+  }, [stopLoopPlayback, stopSequencerPlayback]);
 
   const endActiveChord = useCallback((timestamp: number) => {
     const startTime = recordingStartRef.current;
@@ -1257,7 +2003,10 @@ export function TonnetzWidget({
             type: "chord-on",
             at,
             id: event.id,
-            notes: event.notes.map(clampMidi)
+            // A pure pitch keeps its fraction; the renderer returns it with the event.
+            notes: event.notes.map(clampMidi),
+            // The note equal temperament gives each pitch, for the MPE form of the file.
+            keys: event.notes.map((note) => keyOf(clampMidi(note)))
           };
         }
         if (event.type === "chord-off") {
@@ -1381,7 +2130,9 @@ export function TonnetzWidget({
     setSnapToSubdivision(false);
     setRecordedChords([]);
     lastRecordingRef.current = null;
-    const start = performance.now();
+    const start = isSequencerPlayingRef.current
+      ? sequencerIterationStartRef.current ?? performance.now()
+      : performance.now();
     recordingStartRef.current = start;
     recordingEventsRef.current = [
       {
@@ -1436,6 +2187,7 @@ export function TonnetzWidget({
       optionsAbortRef.current?.abort();
       tilingAbortRef.current?.abort();
       stopLoopPlayback();
+      stopSequencerPlayback();
       playbackAbortRef.current?.abort();
       playbackAbortRef.current = null;
       stopChord();
@@ -1463,7 +2215,7 @@ export function TonnetzWidget({
       setAvailableMixerOutputs([]);
       midiMixerOpenPromiseRef.current = null;
     };
-  }, [stopChord, stopLoopPlayback]);
+  }, [stopChord, stopLoopPlayback, stopSequencerPlayback]);
 
   useEffect(() => {
     chordNameCacheRef.current.clear();
@@ -1472,6 +2224,7 @@ export function TonnetzWidget({
   useEffect(() => {
     stopChord();
     stopLoopPlayback();
+    stopSequencerPlayback();
     setCurrentChordDescription(null);
 
     const previous = previousTransposeRef.current;
@@ -1528,7 +2281,7 @@ export function TonnetzWidget({
         void submitRecording(updatedSnapshot);
       }
     }
-  }, [transposeSemitones, stopChord, stopLoopPlayback, isRecording, submitRecording, serverUrl]);
+  }, [transposeSemitones, stopChord, stopLoopPlayback, stopSequencerPlayback, isRecording, submitRecording, serverUrl]);
 
   useEffect(() => {
     if (!serverUrl) {
@@ -1546,7 +2299,6 @@ export function TonnetzWidget({
       try {
         const response = await fetch(`${serverUrl.replace(/\/+$/, "")}/tonnetz/options`, {
           method: "GET",
-          headers: { "Content-Type": "application/json" },
           signal: controller.signal
         });
         if (!response.ok) {
@@ -1555,6 +2307,14 @@ export function TonnetzWidget({
         const payload = (await response.json()) as TonnetzOptionsResponse;
         const structures = Array.isArray(payload.structures) ? payload.structures : [];
         setOptions(structures);
+        const tilings = Array.isArray(payload.tilings) ? payload.tilings : [];
+        setTilingOptions(tilings);
+        const levels = Array.isArray(payload.levels) ? payload.levels : [];
+        setLevelOptions(levels);
+        setLevel((prev) => (levels.some((candidate) => candidate.value === prev) ? prev : 0));
+        setTilingId((prev) =>
+          prev && tilings.some((candidate) => candidate.id === prev) ? prev : tilings[0]?.id ?? null
+        );
         const defaultStructure = resolveDefaultStructure(structures);
         if (defaultStructure) {
           setStructureId((prev) => prev ?? defaultStructure.id);
@@ -1581,13 +2341,16 @@ export function TonnetzWidget({
   }, [serverUrl]);
 
   useEffect(() => {
-    if (!structureId && options.length > 0) {
-      const defaultStructure = resolveDefaultStructure(options);
+    if (structureOptions.length === 0) {
+      return;
+    }
+    if (!structureId || !structureOptions.some((candidate) => candidate.id === structureId)) {
+      const defaultStructure = resolveDefaultStructure(structureOptions);
       if (defaultStructure) {
         setStructureId(defaultStructure.id);
       }
     }
-  }, [options, structureId]);
+  }, [structureOptions, structureId]);
 
   useEffect(() => {
     if (!structureId) {
@@ -1611,7 +2374,8 @@ export function TonnetzWidget({
       setTiling(null);
       return;
     }
-    const structure = options.find((candidate) => candidate.id === structureId);
+    // While the menus settle after a change of tiling, the type may not fit it yet.
+    const structure = structureOptions.find((candidate) => candidate.id === structureId);
     const intervalOption = structure?.intervals.find((candidate) => candidate.id === intervalId);
     if (!structure || !intervalOption) {
       return;
@@ -1627,7 +2391,9 @@ export function TonnetzWidget({
           structure: structure.label,
           interval: intervalOption.steps,
           degree,
-          baseMidi: 60
+          baseMidi: 60,
+          ...(tilingId ? { tiling: tilingId } : {}),
+          level: tilingHasLevels ? level : 0
         };
         const response = await fetch(`${serverUrl.replace(/\/+$/, "")}/tonnetz/tiling`, {
           method: "POST",
@@ -1654,17 +2420,163 @@ export function TonnetzWidget({
     return () => {
       controller.abort();
     };
-  }, [serverUrl, structureId, intervalId, degree, options]);
+  }, [
+    serverUrl,
+    structureId,
+    intervalId,
+    tilingId,
+    level,
+    degree,
+    structureOptions,
+    tilingHasLevels
+  ]);
 
-  const vertexByCoordinate = useMemo(() => {
-    const map = new Map<string, TonnetzVertexResponse>();
-    if (tiling) {
-      tiling.vertices.forEach((vertex) => {
-        map.set(coordinateKey(vertex.coordinate), vertex);
-      });
+  const compileSequencerState = useCallback(
+    async (nextState: TonnetzSequencerState): Promise<TonnetzSequencerResponse | null> => {
+      const trimmedUrl = serverUrl.trim();
+      if (!trimmedUrl) {
+        setSequencerError("Server URL is not configured.");
+        return null;
+      }
+      setIsSequencerApplying(true);
+      setSequencerError(null);
+      try {
+        const response = await fetch(
+          `${trimmedUrl.replace(/\/+$/, "")}/tonnetz/sequencer/compile`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(nextState)
+          }
+        );
+        if (!response.ok) {
+          const message = await response.text();
+          let errorMessage = message;
+          try {
+            const parsed = JSON.parse(message) as { error?: string };
+            if (typeof parsed.error === "string") {
+              errorMessage = parsed.error;
+            }
+          } catch {
+            /* ignore malformed error bodies */
+          }
+          throw new Error(errorMessage !== "" ? errorMessage : `Sequencer compile failed (${response.status})`);
+        }
+        const data = (await response.json()) as TonnetzSequencerResponse;
+        setSequencerState(data.state);
+        sequencerStateRef.current = data.state;
+        setSequencerResponse(data);
+        setSequencerError(null);
+        return data;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to compile sequencer.";
+        setSequencerError(message);
+        return null;
+      } finally {
+        setIsSequencerApplying(false);
+      }
+    },
+    [serverUrl]
+  );
+
+  const applySequencerTileOperation = useCallback(
+    async (polygon: TonnetzPolygonResponse) => {
+      const trimmedUrl = serverUrl.trim();
+      if (!trimmedUrl) {
+        setSequencerError("Server URL is not configured.");
+        return;
+      }
+      setIsSequencerApplying(true);
+      setSequencerError(null);
+      stopSequencerPlayback();
+      try {
+        const response = await fetch(
+          `${trimmedUrl.replace(/\/+$/, "")}/tonnetz/sequencer/apply-operation`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              state: sequencerStateRef.current,
+              operation: sequencerOperation,
+              tileVertexCoordinates: polygon.vertexCoordinates
+            })
+          }
+        );
+        if (!response.ok) {
+          const message = await response.text();
+          let errorMessage = message;
+          try {
+            const parsed = JSON.parse(message) as { error?: string };
+            if (typeof parsed.error === "string") {
+              errorMessage = parsed.error;
+            }
+          } catch {
+            /* ignore malformed error bodies */
+          }
+          throw new Error(errorMessage !== "" ? errorMessage : `Sequencer update failed (${response.status})`);
+        }
+        const data = (await response.json()) as TonnetzSequencerResponse;
+        setSequencerState(data.state);
+        sequencerStateRef.current = data.state;
+        setSequencerResponse(data);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to update sequencer.";
+        setSequencerError(message);
+      } finally {
+        setIsSequencerApplying(false);
+      }
+    },
+    [sequencerOperation, serverUrl, stopSequencerPlayback]
+  );
+
+  const updateSequencerState = useCallback(
+    (updater: (state: TonnetzSequencerState) => TonnetzSequencerState) => {
+      stopSequencerPlayback();
+      const nextState = updater(sequencerStateRef.current);
+      setSequencerState(nextState);
+      sequencerStateRef.current = nextState;
+      void compileSequencerState(nextState);
+    },
+    [compileSequencerState, stopSequencerPlayback]
+  );
+
+  useEffect(() => {
+    void compileSequencerState(sequencerStateRef.current);
+  }, [compileSequencerState]);
+
+  useEffect(() => {
+    const coordinates = (tiling?.vertices ?? [])
+      .map((vertex) => vertex.coordinate.slice(0, 4))
+      .filter((coord) => coord.length === 4);
+    if (coordinates.length === 0) {
+      return;
     }
-    return map;
-  }, [tiling]);
+    const minima = [0, 1, 2, 3].map((index) =>
+      Math.min(...coordinates.map((coord) => coord[index] ?? 0))
+    );
+    const maxima = [0, 1, 2, 3].map((index) =>
+      Math.max(...coordinates.map((coord) => coord[index] ?? 0))
+    );
+    const current = sequencerStateRef.current;
+    if (
+      Array.isArray(current.labelVertices) &&
+      current.labelVertices.length === coordinates.length &&
+      current.labelVertices.every((coord, index) => equalNumberArrays(coord, coordinates[index] ?? [])) &&
+      equalNumberArrays(current.coordinateMinima, minima) &&
+      equalNumberArrays(current.coordinateMaxima, maxima)
+    ) {
+      return;
+    }
+    const nextState = {
+      ...current,
+      labelVertices: coordinates,
+      coordinateMinima: minima,
+      coordinateMaxima: maxima
+    };
+    setSequencerState(nextState);
+    sequencerStateRef.current = nextState;
+    void compileSequencerState(nextState);
+  }, [compileSequencerState, tiling]);
 
   const vertexPositionLookup = useMemo(() => {
     if (!tiling) {
@@ -1682,33 +2594,27 @@ export function TonnetzWidget({
     return mapping;
   }, [tiling]);
 
+  // A key carries what it sounds: one note for each corner of a tile, a triad at a corner
+  // of the honeycomb, one note for a hexagon.
   const buildChordLabels = useCallback(
     (polygon: TonnetzPolygonResponse, transpose: number) => {
       const pitchClassNames = dedupeOrdered(
-        polygon.vertexCoordinates.map((coord, index) => {
-          const vertex = vertexByCoordinate.get(coordinateKey(coord));
-          if (vertex) {
-            return pitchClassNameFromNumber(vertex.pitchClass + transpose);
-          }
-          const fallbackPc = polygon.pitchClasses[index] ?? 0;
-          return pitchClassNameFromNumber(fallbackPc + transpose);
-        })
+        polygon.pitchClasses.map((pitchClass) => pitchClassNameFromNumber(pitchClass + transpose))
       );
 
       const noteNames = dedupeOrdered(
-        polygon.vertexCoordinates.map((coord, index) => {
-          const vertex = vertexByCoordinate.get(coordinateKey(coord));
-          if (vertex) {
-            return midiToNoteName(vertex.midi + transpose);
-          }
-          const fallbackMidi = polygon.midiNotes[index] ?? 60;
-          return midiToNoteName(fallbackMidi + transpose);
+        polygon.midiNotes.map((midi, index) => {
+          const tetrads = temperedLetter({ midi, tempered: polygon.tempered?.[index] }, transpose);
+          return (
+            `${midiToNoteName(midi + transpose)}${formatCents(polygon.cents?.[index])}` +
+            (tetrads ? ` (Tetrads ${tetrads})` : "")
+          );
         })
       );
 
       return { pitchClassNames, noteNames };
     },
-    [vertexByCoordinate]
+    []
   );
 
   const fetchChordName = useCallback(
@@ -1809,26 +2715,76 @@ export function TonnetzWidget({
     [endActiveChord, isRecording]
   );
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container || activeView !== "tonnetz") {
-      if (container) {
-        d3.select(container).selectAll("svg").remove();
+  const selectedSequencerVertexKeys = useMemo(
+    () => new Set((sequencerResponse?.activeVertices ?? []).map(coordinateKey)),
+    [sequencerResponse]
+  );
+
+  const sequencerVertexOnsetLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    (sequencerResponse?.vertexOnsets ?? []).forEach((entry) => {
+      const label = Array.from(new Set(entry.beats.map((beat) => Number(beat.toFixed(6)))))
+        .sort((a, b) => a - b)
+        .map(formatSequencerBeat)
+        .filter((value) => value.length > 0)
+        .join("/");
+      if (label.length > 0) {
+        labels.set(coordinateKey(entry.coordinate), label);
       }
+    });
+    return labels;
+  }, [sequencerResponse]);
+
+  const handleSequencerPlay = useCallback(() => {
+    const response = sequencerResponseRef.current ?? sequencerResponse;
+    if (!sequencerStateRef.current.enabled) {
+      setSequencerError("Enable the sequencer before playback.");
       return;
     }
-    d3.select(container).selectAll("svg").remove();
-    if (!tiling) {
+    if (!response || response.totalBeats <= 0) {
+      setSequencerError("Select sequencer vertices before playback.");
       return;
     }
+    startSequencerPlayback(response);
+  }, [sequencerResponse, startSequencerPlayback]);
+
+  const handleSequencerStop = useCallback(() => {
+    stopSequencerPlayback();
+  }, [stopSequencerPlayback]);
+
+  const handleSequencerClear = useCallback(() => {
+    updateSequencerState((state) => ({
+      ...state,
+      selectedVertices: []
+    }));
+    setSequencerActiveVertexKeys(new Set());
+  }, [updateSequencerState]);
+
+  useEffect(() => {
+    const renderGraph = (
+      container: HTMLDivElement | null,
+      isSequencerView: boolean
+    ): (() => void) | null => {
+      if (!container) {
+        return null;
+      }
+      if (activeView !== "tonnetz") {
+        d3.select(container).selectAll("svg").remove();
+        return null;
+      }
+      d3.select(container).selectAll("svg").remove();
+      if (!tiling) {
+        return null;
+      }
+
     const allVertices = tiling.polygons.flatMap((polygon) => polygon.faceVertices);
     if (allVertices.length === 0) {
-      return;
+      return null;
     }
-    const xExtent = d3.extent(allVertices, (d) => d[0]);
-    const yExtent = d3.extent(allVertices, (d) => d[1]);
+    const xExtent = d3.extent(allVertices, (d: [number, number]) => d[0]);
+    const yExtent = d3.extent(allVertices, (d: [number, number]) => d[1]);
     if (xExtent[0] === undefined || xExtent[1] === undefined || yExtent[0] === undefined || yExtent[1] === undefined) {
-      return;
+      return null;
     }
     const xMin = xExtent[0]!;
     const xMax = xExtent[1]!;
@@ -1851,8 +2807,8 @@ export function TonnetzWidget({
       measuredHeight = measuredWidth;
     }
 
-    let width = isGeneralized ? measuredWidth : Math.max(measuredWidth, SVG_SIZE);
-    let height = isGeneralized ? measuredHeight : Math.max(measuredHeight, SVG_SIZE);
+    let width = measuredWidth;
+    let height = measuredHeight;
 
     const effectivePadding = isGeneralized ? 0 : SVG_PADDING;
     let innerWidth = Math.max(width - effectivePadding * 2, 1);
@@ -1902,11 +2858,11 @@ export function TonnetzWidget({
       .append("svg")
       .attr("width", width)
       .attr("height", height)
-      .attr("viewBox", isGeneralized ? `0 0 ${width} ${height}` : null)
-      .attr("preserveAspectRatio", isGeneralized ? "xMidYMid meet" : null)
+      .attr("viewBox", `0 0 ${width} ${height}`)
+      .attr("preserveAspectRatio", "xMidYMid meet")
       .attr("class", "tonnetz-svg")
-      .style("width", isGeneralized ? "100%" : null)
-      .style("height", isGeneralized ? "auto" : null);
+      .style("width", "100%")
+      .style("height", "auto");
 
     svgRef.current = svg.node();
 
@@ -1916,25 +2872,76 @@ export function TonnetzWidget({
       .attr("transform", `translate(${effectivePadding}, ${effectivePadding})`);
 
     const polygonLayer = root.append("g").attr("class", "tonnetz-polygons");
+    const tileNoteLayer = root.append("g").attr("class", "tonnetz-tile-notes");
     const vertexLayer = root.append("g").attr("class", "tonnetz-vertices");
 
     const lineGenerator = d3
-      .line<[number, number]>()
-      .x((d) => projectX(d[0]))
-      .y((d) => projectY(d[1]))
+      .line()
+      .x((d: [number, number]) => projectX(d[0]))
+      .y((d: [number, number]) => projectY(d[1]))
       .curve(d3.curveLinearClosed);
 
     const colorScale = d3.scaleSequential(d3.interpolatePuBuGn).domain([0, 1]);
 
     const polygonSelection = polygonLayer
-      .selectAll<SVGPathElement, TonnetzPolygonResponse>("path")
+      .selectAll("path")
       .data(tiling.polygons)
       .join("path")
-      .attr("d", (d) => lineGenerator(d.faceVertices) ?? "")
+      .attr("d", (d: TonnetzPolygonResponse) => lineGenerator(d.faceVertices) ?? "")
       .attr("fill", "#ffffff")
       .attr("stroke", "#6b7280")
       .attr("stroke-width", 1.5)
-      .attr("cursor", synthStatus === "error" ? "not-allowed" : "pointer");
+      .attr("class", "tonnetz-key")
+      .attr("cursor", keyCursor(synthStatusRef.current));
+
+    // A tile with notes of its own shows them in its middle.
+    const middleOf = (points: [number, number][]): [number, number] => [
+      points.reduce((sum, point) => sum + point[0], 0) / Math.max(points.length, 1),
+      points.reduce((sum, point) => sum + point[1], 0) / Math.max(points.length, 1)
+    ];
+    const tileNoteSelection = tileNoteLayer
+      .selectAll("text")
+      .data(tiling.polygons.filter((polygon) => polygon.ownNotes === true))
+      .join("text")
+      .attr("x", (d: TonnetzPolygonResponse) => projectX(middleOf(d.faceVertices)[0]))
+      .attr("y", (d: TonnetzPolygonResponse) => projectY(middleOf(d.faceVertices)[1]) + 4)
+      .attr("text-anchor", "middle")
+      .attr("font-size", (d: TonnetzPolygonResponse) => (d.midiNotes.length > 1 ? "11px" : "14px"))
+      .attr("fill", "#4b5563")
+      .attr("pointer-events", "none")
+      .text((d: TonnetzPolygonResponse) =>
+        dedupeOrdered(
+          d.pitchClasses.map((pitchClass) =>
+            pitchClassNameFromNumber(pitchClass + transposeSemitones)
+          )
+        ).join(" ")
+      );
+
+    // What a corner is called: its note, and the kind of chord where it is one.
+    const cornerName = (d: VertexRenderDatum): string =>
+      pitchClassNameFromNumber(d.vertex.pitchClass + transposeSemitones) + (d.vertex.suffix ?? "");
+    // A corner that is a key is drawn larger, and as wide as its name needs: round for a
+    // note or a triad, a pill for a seventh chord.
+    const cornerHeight = (d: VertexRenderDatum): number => (d.vertex.key ? 26 : 20);
+    const cornerWidth = (d: VertexRenderDatum): number => {
+      if (!d.vertex.key) {
+        return 20;
+      }
+      const letters = cornerName(d).length;
+      return letters <= 3 ? 26 : 6 + 7 * letters;
+    };
+    const sizeCorners = (
+      selection: any,
+      grown: (d: VertexRenderDatum) => boolean
+    ): void => {
+      const extra = (d: VertexRenderDatum): number => (grown(d) ? 6 : 0);
+      selection
+        .attr("x", (d: VertexRenderDatum) => projectX(d.position[0]) - (cornerWidth(d) + extra(d)) / 2)
+        .attr("y", (d: VertexRenderDatum) => projectY(d.position[1]) - (cornerHeight(d) + extra(d)) / 2)
+        .attr("width", (d: VertexRenderDatum) => cornerWidth(d) + extra(d))
+        .attr("height", (d: VertexRenderDatum) => cornerHeight(d) + extra(d))
+        .attr("rx", (d: VertexRenderDatum) => (cornerHeight(d) + extra(d)) / 2);
+    };
 
     const vertexData: VertexRenderDatum[] = tiling.vertices
       .map((vertex) => {
@@ -1947,26 +2954,70 @@ export function TonnetzWidget({
       .filter((value): value is VertexRenderDatum => value !== null);
 
     const vertexSelection = vertexLayer
-      .selectAll<SVGCircleElement, VertexRenderDatum>("circle")
+      .selectAll("rect")
       .data(vertexData)
-      .join("circle")
-      .attr("cx", (d) => projectX(d.position[0]))
-      .attr("cy", (d) => projectY(d.position[1]))
-      .attr("r", 10)
+      .join("rect")
       .attr("stroke", "#4b5563")
       .attr("stroke-width", 1.5)
-      .attr("fill", "#ffffff");
+      .attr("fill", "#ffffff")
+      .attr("class", (d: VertexRenderDatum) => (d.vertex.key ? "tonnetz-key" : null))
+      .attr("cursor", (d: VertexRenderDatum) =>
+        d.vertex.key ? keyCursor(synthStatusRef.current) : null
+      );
+    sizeCorners(vertexSelection, () => false);
+    vertexSelection
+      .selectAll("title")
+      .data((d: VertexRenderDatum) => [d])
+      .join("title")
+      .text((d: VertexRenderDatum) => {
+        if (d.vertex.key) {
+          return d.vertex.key.midiNotes
+            .map((note) => midiToNoteName(note + transposeSemitones))
+            .join(" ");
+        }
+        const name = midiToNoteName(d.vertex.midi + transposeSemitones);
+        const ratio = d.vertex.ratio ? `, ${d.vertex.ratio} above the base note` : "";
+        const tetrads = temperedLetter(d.vertex, transposeSemitones);
+        const drifted = tetrads ? `; Tetrads sounds ${tetrads} here` : "";
+        return `${name}${formatCents(d.vertex.cents)}${ratio}${drifted}`;
+      });
 
-    vertexLayer
-      .selectAll<SVGTextElement, VertexRenderDatum>("text")
+    const sequencerOnsetLabels = sequencerVertexOnsetLabels;
+    const vertexLabelSelection = vertexLayer
+      .selectAll("text")
       .data(vertexData)
       .join("text")
-      .attr("x", (d) => projectX(d.position[0]))
-      .attr("y", (d) => projectY(d.position[1]) + 3)
+      .attr("x", (d: VertexRenderDatum) => projectX(d.position[0]))
+      .attr("y", (d: VertexRenderDatum) => projectY(d.position[1]) + 3)
       .attr("text-anchor", "middle")
-      .attr("font-size", "11px")
+      .attr("font-size", isSequencerView ? "7px" : "11px")
       .attr("fill", "#374151")
-      .text((d) => pitchClassNameFromNumber(d.vertex.pitchClass + transposeSemitones));
+      .attr("pointer-events", "none")
+      .text((d: VertexRenderDatum) =>
+        isSequencerView
+          ? sequencerOnsetLabels.get(coordinateKey(d.vertex.coordinate)) ?? ""
+          : cornerName(d)
+      );
+
+    // Where pure tuning has drifted to another letter, the Tetrads letter sits beside the corner.
+    vertexLayer
+      .selectAll("text.tonnetz-tempered-letter")
+      .data(
+        isSequencerView
+          ? []
+          : vertexData.filter(
+              (d: VertexRenderDatum) => temperedLetter(d.vertex, transposeSemitones) != null
+            )
+      )
+      .join("text")
+      .attr("class", "tonnetz-tempered-letter")
+      .attr("x", (d: VertexRenderDatum) => projectX(d.position[0]) + 11)
+      .attr("y", (d: VertexRenderDatum) => projectY(d.position[1]) + 14)
+      .attr("text-anchor", "start")
+      .attr("font-size", "8px")
+      .attr("fill", "#6b7280")
+      .attr("pointer-events", "none")
+      .text((d: VertexRenderDatum) => temperedLetter(d.vertex, transposeSemitones) ?? "");
 
     let activePolygon: TonnetzPolygonResponse | null = null;
     let pointerDown = false;
@@ -1977,13 +3028,50 @@ export function TonnetzWidget({
       new Set(polygon.midiNotes.map((value) => clampMidi(value + transposeSemitones)));
 
     const updatePolygonStyles = (selected: TonnetzPolygonResponse | null) => {
+      if (isSequencerView) {
+        const activeKeys = sequencerActiveVertexKeysRef.current;
+        const selectedKeys = selectedSequencerVertexKeysRef.current;
+        // Tiles are the selection indicator: a tile stays colored while it is
+        // selected ("clicked on"). Tiles never animate during playback.
+        polygonSelection.attr("fill", (polygon: TonnetzPolygonResponse) =>
+          polygon.vertexCoordinates.some((coord) => selectedKeys.has(coordinateKey(coord)))
+            ? "#ccfbf1"
+            : "#ffffff"
+        );
+        polygonSelection.attr("stroke", (polygon: TonnetzPolygonResponse) =>
+          polygon.vertexCoordinates.some((coord) => selectedKeys.has(coordinateKey(coord)))
+            ? "#0f766e"
+            : "#6b7280"
+        );
+        polygonSelection.attr("stroke-width", (polygon: TonnetzPolygonResponse) =>
+          polygon.vertexCoordinates.some((coord) => selectedKeys.has(coordinateKey(coord))) ? 2 : 1.5
+        );
+        // Vertices show the GLOBAL onset pattern: any vertex that would trigger
+        // at the current time lights up (amber, enlarged) for its gate —
+        // regardless of whether it is selected — so the whole tonnetz's onset
+        // pattern at time t is visible.
+        vertexSelection.attr("fill", (d: VertexRenderDatum) =>
+          activeKeys.has(coordinateKey(d.vertex.coordinate)) ? "#facc15" : "#ffffff"
+        );
+        vertexSelection.attr("stroke", (d: VertexRenderDatum) =>
+          activeKeys.has(coordinateKey(d.vertex.coordinate)) ? "#ca8a04" : "#4b5563"
+        );
+        sizeCorners(vertexSelection, (d: VertexRenderDatum) =>
+          activeKeys.has(coordinateKey(d.vertex.coordinate))
+        );
+        vertexLabelSelection.text((d: VertexRenderDatum) =>
+          sequencerVertexOnsetLabelsRef.current.get(coordinateKey(d.vertex.coordinate)) ?? ""
+        );
+        return;
+      }
       if (!selected) {
         polygonSelection.attr("fill", "#ffffff");
         vertexSelection.attr("fill", "#ffffff");
+        tileNoteSelection.attr("fill", "#4b5563");
         return;
       }
       const selectedPitchClasses = pitchClassSet(selected);
-      polygonSelection.attr("fill", (polygon) => {
+      const sharedWithSelected = (polygon: TonnetzPolygonResponse): number => {
         const comparison = pitchClassSet(polygon);
         let overlap = 0;
         selectedPitchClasses.forEach((value) => {
@@ -1991,29 +3079,59 @@ export function TonnetzWidget({
             overlap += 1;
           }
         });
-        const ratio = selectedPitchClasses.size === 0 ? 0 : overlap / selectedPitchClasses.size;
+        return selectedPitchClasses.size === 0 ? 0 : overlap / selectedPitchClasses.size;
+      };
+      polygonSelection.attr("fill", (polygon: TonnetzPolygonResponse) => {
+        const ratio = sharedWithSelected(polygon);
         return ratio === 0 ? "#ffffff" : colorScale(ratio);
       });
+      // A tile's name turns white where the tile is coloured dark.
+      tileNoteSelection.attr("fill", (polygon: TonnetzPolygonResponse) =>
+        sharedWithSelected(polygon) > 0.5 ? "#ffffff" : "#4b5563"
+      );
 
+      // A corner lights up when all it sounds is in the key pressed, or the key pressed is
+      // all within it: the corners of a tile, the triad pressed, the six triads of a hexagon.
       const selectedMidi = midiSetForPolygon(selected);
-      vertexSelection.attr("fill", (d) => (selectedMidi.has(clampMidi(d.vertex.midi + transposeSemitones)) ? "#facc15" : "#ffffff"));
+      vertexSelection.attr("fill", (d: VertexRenderDatum) => {
+        const sounds = (d.vertex.key?.midiNotes ?? [d.vertex.midi]).map((value) =>
+          clampMidi(value + transposeSemitones)
+        );
+        return sounds.every((note) => selectedMidi.has(note)) ||
+          Array.from(selectedMidi).every((note) => sounds.includes(note))
+          ? "#facc15"
+          : "#ffffff";
+      });
     };
 
-    const activatePolygon = (polygon: TonnetzPolygonResponse) => {
-      const baseMidiNotes = polygon.midiNotes.map((value) => clampMidi(value));
-      const transposedMidi = baseMidiNotes.map((value) => clampMidi(value + transposeSemitones));
-      const labels = buildChordLabels(polygon, transposeSemitones);
-      const fallbackInfo: ChordNameInfo = {
-        name: null,
-        aliases: []
-      };
-      stopLoopPlayback();
-      stopChord();
-      pressedKeyboardNotesRef.current.clear();
+	    const activatePolygon = (polygon: TonnetzPolygonResponse) => {
+	      // The pitches to sound: in pure tuning they lie between semitones.
+	      const baseMidiNotes = (polygon.pitches ?? polygon.midiNotes).map((value) => clampMidi(value));
+	      const transposedMidi = baseMidiNotes.map((value) => clampMidi(value + transposeSemitones));
+	      const labels = buildChordLabels(polygon, transposeSemitones);
+	      const sequencerPitchOnly = sequencerStateRef.current.enabled;
+	      const fallbackInfo: ChordNameInfo = {
+	        name: null,
+	        aliases: []
+	      };
+	      stopLoopPlayback();
+	      if (!sequencerPitchOnly) {
+	        stopChord();
+	      }
+	      pressedKeyboardNotesRef.current.clear();
       pointerActiveRef.current = true;
       activePolygon = polygon;
       activePolygonRef.current = polygon;
       activeChordNotesRef.current = transposedMidi;
+      sequencerPitchNotesRef.current = transposedMidi;
+      sequencerPitchSnapshotRef.current = {
+        baseMidiNotes,
+        midiNotes: transposedMidi,
+        labels,
+        chordName: fallbackInfo.name,
+        aliases: [...fallbackInfo.aliases],
+        transpose: transposeSemitones
+      };
       updatePolygonStyles(polygon);
       setCurrentChordDescription({
         name: fallbackInfo.name,
@@ -2022,29 +3140,33 @@ export function TonnetzWidget({
         noteNames: [...labels.noteNames],
         transpose: transposeSemitones
       });
-      const recordedId = recordChord(
-        baseMidiNotes,
-        transposedMidi,
-        labels,
-        fallbackInfo,
-        transposeSemitones
-      );
+	      const recordedId = sequencerPitchOnly
+	        ? null
+	        : recordChord(
+	            baseMidiNotes,
+	            transposedMidi,
+	            labels,
+	            fallbackInfo,
+	            transposeSemitones
+	          );
 
-      void Promise.all([ensureMidiOut(), ensureMidiMixerOut()])
-        .then(([synthOut, mixerOut]) => {
-          if (activePolygon !== polygon) {
-            return;
-          }
-          if (!synthOut && !mixerOut) {
-            return;
-          }
-          if (!keyboardTriggerEnabledRef.current) {
-            playChord(transposedMidi);
-          }
-        })
-        .catch(() => {
-          /* ignore synth initialisation errors here */
-        });
+	      if (!sequencerPitchOnly) {
+	        void Promise.all([ensureMidiOut(), ensureMidiMixerOut()])
+	          .then(([synthOut, mixerOut]) => {
+	            if (activePolygon !== polygon) {
+	              return;
+	            }
+	            if (!synthOut && !mixerOut) {
+	              return;
+	            }
+	            if (!keyboardTriggerEnabledRef.current) {
+	              playChord(transposedMidi);
+	            }
+	          })
+	          .catch(() => {
+	            /* ignore synth initialisation errors here */
+	          });
+	      }
 
       fetchChordName(polygon.pitchClasses, transposeSemitones)
         .then((info) => {
@@ -2065,6 +3187,14 @@ export function TonnetzWidget({
             );
           }
           if (activePolygon === polygon) {
+            sequencerPitchSnapshotRef.current = {
+              baseMidiNotes,
+              midiNotes: transposedMidi,
+              labels,
+              chordName: resolvedName,
+              aliases: [...resolvedAliases],
+              transpose: transposeSemitones
+            };
             setCurrentChordDescription({
               name: resolvedName,
               aliases: [...resolvedAliases],
@@ -2083,44 +3213,116 @@ export function TonnetzWidget({
       activePolygon = null;
       pointerDown = false;
       pointerActiveRef.current = false;
-      activePolygonRef.current = null;
-      activeChordNotesRef.current = [];
       pressedKeyboardNotesRef.current.clear();
       updatePolygonStyles(null);
-      stopChord();
-      if (recordingStartRef.current != null) {
-        endActiveChord(performance.now());
+      if (!isSequencerView) {
+        activePolygonRef.current = null;
+        activeChordNotesRef.current = [];
+        sequencerPitchNotesRef.current = [];
+        sequencerPitchSnapshotRef.current = null;
+        stopChord();
+        if (recordingStartRef.current != null) {
+          endActiveChord(performance.now());
+        }
+        setCurrentChordDescription(null);
       }
-      setCurrentChordDescription(null);
     };
 
-    polygonSelection.on("pointerdown", (event, polygon) => {
+    // A glide stays on the kind of key it started on: from corner to corner it crosses
+    // tiles, and they stay silent.
+    let glideKind: "tile" | "corner" | null = null;
+    const pressKey = (
+      event: PointerEvent,
+      polygon: TonnetzPolygonResponse,
+      kind: "tile" | "corner"
+    ) => {
       event.preventDefault();
+      glideKind = kind;
       pointerDown = true;
       pointerActiveRef.current = true;
+      if (isSequencerView) {
+        if (!sequencerStateRef.current.enabled) {
+          setSequencerError("Enable the sequencer before editing tiles.");
+          pointerDown = false;
+          pointerActiveRef.current = false;
+          return;
+        }
+        void applySequencerTileOperation(polygon);
+        updatePolygonStyles(activePolygon);
+        return;
+      }
       activatePolygon(polygon);
-    });
-
-    polygonSelection.on("pointerenter", (_event, polygon) => {
-      if (pointerDown) {
+    };
+    const glideOntoKey = (polygon: TonnetzPolygonResponse, kind: "tile" | "corner") => {
+      if (pointerDown && !isSequencerView && kind === glideKind) {
         activatePolygon(polygon);
       }
-    });
+    };
+
+    polygonSelection.on("pointerdown", (event: PointerEvent, polygon: TonnetzPolygonResponse) =>
+      pressKey(event, polygon, "tile")
+    );
+    polygonSelection.on("pointerenter", (_event: PointerEvent, polygon: TonnetzPolygonResponse) =>
+      glideOntoKey(polygon, "tile")
+    );
+
+    // Where corners are keys, a corner is pressed like a tile.
+    vertexSelection
+      .filter((d: VertexRenderDatum) => d.vertex.key != null)
+      .on("pointerdown", (event: PointerEvent, d: VertexRenderDatum) =>
+        pressKey(event, d.vertex.key!, "corner")
+      )
+      .on("pointerenter", (_event: PointerEvent, d: VertexRenderDatum) =>
+        glideOntoKey(d.vertex.key!, "corner")
+      );
 
     svg.on("pointerup pointerleave pointercancel", () => {
       clearActive();
     });
 
+    if (isSequencerView) {
+      sequencerRepaintRef.current = () => updatePolygonStyles(null);
+      // Paint selection/active highlights for the freshly built graph.
+      updatePolygonStyles(null);
+    }
+
     return () => {
+      if (isSequencerView) {
+        sequencerRepaintRef.current = null;
+      }
       clearActive();
       svg.remove();
+    };
+    };
+
+    const cleanups: Array<() => void> = [];
+    if (activeView === "tonnetz") {
+      const pitchCleanup = renderGraph(containerRef.current, false);
+      const sequencerCleanup = sequencerState.enabled
+        ? renderGraph(sequencerContainerRef.current, true)
+        : null;
+      if (!sequencerState.enabled) {
+        d3.select(sequencerContainerRef.current).selectAll("svg").remove();
+      }
+      if (pitchCleanup) {
+        cleanups.push(pitchCleanup);
+      }
+      if (sequencerCleanup) {
+        cleanups.push(sequencerCleanup);
+      }
+    } else {
+      d3.select(containerRef.current).selectAll("svg").remove();
+      d3.select(sequencerContainerRef.current).selectAll("svg").remove();
+    }
+
+    return () => {
+      cleanups.forEach((cleanup) => cleanup());
     };
   }, [
     tiling,
     playChord,
     stopChord,
     vertexPositionLookup,
-    synthStatus,
     buildChordLabels,
     recordChord,
     fetchChordName,
@@ -2130,13 +3332,37 @@ export function TonnetzWidget({
     endActiveChord,
     stopLoopPlayback,
     activeView,
-    keyboardTriggerEnabled
+    keyboardTriggerEnabled,
+    sequencerState.enabled,
+    sequencerVertexOnsetLabels,
+    applySequencerTileOperation,
+    stopSequencerPlayback
   ]);
 
-  const structureOptions = options;
+  // The pointer over a key shows whether the synth failed. Only the pointer changes: the
+  // picture stays, and so does a key being held.
+  useEffect(() => {
+    [containerRef.current, sequencerContainerRef.current].forEach((container) => {
+      if (container) {
+        d3.select(container).selectAll(".tonnetz-key").attr("cursor", keyCursor(synthStatus));
+      }
+    });
+  }, [synthStatus]);
+
+  // Repaint sequencer highlights in place (no full SVG rebuild) whenever the
+  // selected tiles or the currently-sounding onset vertices change.
+  useEffect(() => {
+    sequencerActiveVertexKeysRef.current = sequencerActiveVertexKeys;
+    selectedSequencerVertexKeysRef.current = selectedSequencerVertexKeys;
+    sequencerVertexOnsetLabelsRef.current = sequencerVertexOnsetLabels;
+    sequencerRepaintRef.current?.();
+  }, [sequencerActiveVertexKeys, selectedSequencerVertexKeys, sequencerVertexOnsetLabels]);
+
   const intervalOptions =
     structureOptions.find((candidate) => candidate.id === structureId)?.intervals ?? [];
   const activeStructure = structureOptions.find((candidate) => candidate.id === structureId) ?? null;
+  // The generalized types draw their own triangular grid and take no tiling.
+  const structureHasOwnGrid = /generalized/i.test(activeStructure?.label ?? "");
   const activeInterval = intervalOptions.find((entry) => entry.id === intervalId) ?? null;
   const activeIntervalSteps = activeInterval ? activeInterval.steps.join("-") : null;
   const structureInterpretation = useMemo(() => {
@@ -2153,7 +3379,9 @@ export function TonnetzWidget({
   }, [activeStructure]);
   const structureSummary =
     activeInterval != null
-      ? `${activeInterval.label}${activeIntervalSteps ? ` (${activeIntervalSteps})` : ""}`
+      ? `${activeInterval.label}${
+          activeIntervalSteps && activeInterval.steps.length <= 4 ? ` (${activeIntervalSteps})` : ""
+        }`
       : "—";
 
   const toggleRecording = () => {
@@ -2221,8 +3449,72 @@ export function TonnetzWidget({
     activeTrimWindow
   ]);
 
+  const sequencerSelectedCount = sequencerResponse?.activeVertices.length ?? sequencerState.selectedVertices.length;
+  const sequencerPitchGateCount = sequencerResponse?.pitchGateOnsets.length ?? 0;
+  const sequencerMidiEventCount = sequencerResponse?.midiEvents.length ?? 0;
+  const sequencerTotalBeats = sequencerResponse?.totalBeats ?? 0;
+  const sequencerEnabled = sequencerState.enabled;
+
+  const handleSequencerDurationChange = (dimension: SequencerDimension, duration: string) => {
+    updateSequencerState((state) => ({
+      ...state,
+      durations: {
+        ...state.durations,
+        [dimension]: duration
+      }
+    }));
+  };
+
+  const handleSequencerGateChange = (dimension: SequencerDimension, gate: string) => {
+    updateSequencerState((state) => ({
+      ...state,
+      gates: {
+        ...(state.gates ?? createDefaultSequencerGates()),
+        [dimension]: gate
+      }
+    }));
+  };
+
+  const handleSequencerPitchRouteChange = (
+    slotIndex: number,
+    dimension: SequencerDimension,
+    checked: boolean
+  ) => {
+    updateSequencerState((state) => {
+      const route = state.pitchRoute.slice(0, 4);
+      while (route.length < 4) {
+        route.push([]);
+      }
+      const current = new Set(route[slotIndex] ?? []);
+      if (checked) {
+        current.add(dimension);
+      } else {
+        current.delete(dimension);
+      }
+      route[slotIndex] = SEQUENCER_DIMENSIONS.filter((candidate) => current.has(candidate));
+      return {
+        ...state,
+        pitchRoute: route
+      };
+    });
+  };
+
+  const handleSequencerMidiRouteChange = (
+    dimension: SequencerDimension,
+    updater: (route: SequencerMidiRoute) => SequencerMidiRoute
+  ) => {
+    updateSequencerState((state) => ({
+      ...state,
+      midiRoutes: {
+        ...state.midiRoutes,
+        [dimension]: updater(state.midiRoutes[dimension])
+      }
+    }));
+  };
+
   const clearRecorded = () => {
     stopLoopPlayback();
+    stopSequencerPlayback();
     playbackAbortRef.current?.abort();
     playbackAbortRef.current = null;
     setIsRenderingPlayback(false);
@@ -2269,6 +3561,15 @@ export function TonnetzWidget({
             >
               Render
             </button>
+            <button
+              type="button"
+              className={activeControlTab === "sequencer" ? "tonnetz-controls-tab active" : "tonnetz-controls-tab"}
+              role="tab"
+              aria-selected={activeControlTab === "sequencer"}
+              onClick={() => setActiveControlTab("sequencer")}
+            >
+              Sequencer
+            </button>
           </div>
 
           <div className="tonnetz-controls-panels">
@@ -2276,12 +3577,28 @@ export function TonnetzWidget({
               <div className="tonnetz-controls-panel" role="tabpanel" aria-label="Structure controls">
                 <div className="tonnetz-type-structure">
                   <div className="field">
+                    <label htmlFor="tonnetz-tiling">Tiling</label>
+                    <select
+                      id="tonnetz-tiling"
+                      value={tilingId ?? ""}
+                      onChange={(event) => setTilingId(event.target.value)}
+                      disabled={loadingOptions || tilingOptions.length === 0 || structureHasOwnGrid}
+                    >
+                      {tilingOptions.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field">
                     <label htmlFor="tonnetz-type">Tonnetz Type</label>
                     <select
                       id="tonnetz-type"
                       value={structureId ?? ""}
                       onChange={(event) => setStructureId(event.target.value)}
-                      disabled={loadingOptions || options.length === 0}
+                      disabled={loadingOptions || structureOptions.length === 0}
                     >
                       {structureOptions.map((structure) => (
                         <option key={structure.id} value={structure.id}>
@@ -2309,6 +3626,27 @@ export function TonnetzWidget({
                 </div>
 
                 <div className="field">
+                  <label htmlFor="tonnetz-level">Inflation Level</label>
+                  <select
+                    id="tonnetz-level"
+                    value={level}
+                    onChange={(event) => setLevel(Number(event.target.value))}
+                    disabled={
+                      loadingOptions ||
+                      levelOptions.length === 0 ||
+                      structureHasOwnGrid ||
+                      !tilingHasLevels
+                    }
+                  >
+                    {levelOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
                   <label htmlFor="tonnetz-degree">Scale Degree</label>
                   <select
                     id="tonnetz-degree"
@@ -2325,6 +3663,17 @@ export function TonnetzWidget({
                 </div>
 
                 <div className="tonnetz-control-summary">
+                  {!structureHasOwnGrid && (
+                    <div>
+                      <strong>Tiling:</strong> {activeTiling?.label ?? "—"}
+                    </div>
+                  )}
+                  {!structureHasOwnGrid && tilingHasLevels && (
+                    <div>
+                      <strong>Level:</strong>{" "}
+                      {levelOptions.find((candidate) => candidate.value === level)?.label ?? level}
+                    </div>
+                  )}
                   <div>
                     <strong>Structure:</strong> {activeStructure?.label ?? "—"}
                   </div>
@@ -2400,6 +3749,23 @@ export function TonnetzWidget({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="tonnetz-midi-tuning">Tuning over MIDI</label>
+                  <select
+                    id="tonnetz-midi-tuning"
+                    value={midiTuning}
+                    onChange={(event) => setMidiTuning(event.target.value as TuningScheme)}
+                  >
+                    <option value="standard">Standard</option>
+                    <option value="mpe">MPE</option>
+                  </select>
+                  <p className="tonnetz-field-help">
+                    Standard bends the nearest note by up to 50 cents, in a bend range of 2
+                    semitones. MPE sends one note per channel in a range of 48: choose it only
+                    when the receiving synth is in MPE mode. This sets the external output and
+                    the downloaded MIDI file; the built-in synth always uses Standard.
+                  </p>
                 </div>
                 <div className="tonnetz-control-summary">
                   <div>
@@ -2490,15 +3856,225 @@ export function TonnetzWidget({
                       <div className="status info">
                         Loop ready: {renderedPlayback.events.length} chords ·{" "}
                         {renderedPlayback.totalSeconds.toFixed(2)} s ·{" "}
-                        <a
-                          href={`data:audio/midi;base64,${renderedPlayback.midiBase64}`}
-                          download="tonnetz-loop.mid"
-                        >
-                          Download MIDI
+                        <a href={midiDownload?.href} download={midiDownload?.fileName}>
+                          {midiDownload?.label}
                         </a>
                       </div>
                     )}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {activeControlTab === "sequencer" && (
+              <div className="tonnetz-controls-panel tonnetz-sequencer-controls" role="tabpanel" aria-label="Sequencer controls">
+                <div className="tonnetz-sequencer-toprow">
+                  <label className="tonnetz-toggle">
+                    <input
+                      type="checkbox"
+                      checked={sequencerEnabled}
+                      onChange={(event) =>
+                        updateSequencerState((state) => ({
+                          ...state,
+                          enabled: event.target.checked
+                        }))
+                      }
+                    />{" "}
+                    Enable Tonnetz sequencer
+                  </label>
+                  <div className="field">
+                    <label htmlFor="tonnetz-sequencer-operation">Set operation</label>
+                    <select
+                      id="tonnetz-sequencer-operation"
+                      value={sequencerOperation}
+                      onChange={(event) => setSequencerOperation(event.target.value as SequencerOperation)}
+                      disabled={!sequencerEnabled}
+                    >
+                      {SEQUENCER_OPERATION_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="tonnetz-routing-matrix" aria-label="Sequencer routing matrix">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Dim</th>
+                        <th scope="col">Step</th>
+                        <th scope="col">Gate</th>
+                        <th scope="col">P1</th>
+                        <th scope="col">P2</th>
+                        <th scope="col">P3</th>
+                        <th scope="col">P4</th>
+                        <th scope="col">MIDI</th>
+                        <th scope="col">Note</th>
+                        <th scope="col">Chan</th>
+                        <th scope="col">Vel</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {SEQUENCER_DIMENSIONS.map((dimension) => {
+                        const route = sequencerState.midiRoutes[dimension];
+                        const gateSpec = (sequencerState.gates ?? createDefaultSequencerGates())[dimension];
+                        return (
+                          <tr key={dimension}>
+                            <th scope="row">{dimension}</th>
+                            <td>
+                              <select
+                                aria-label={`Dimension ${dimension} duration`}
+                                value={
+                                  typeof sequencerState.durations[dimension] === "string"
+                                    ? sequencerState.durations[dimension]
+                                    : "quarter"
+                                }
+                                onChange={(event) =>
+                                  handleSequencerDurationChange(dimension, event.target.value)
+                                }
+                              >
+                                {SEQUENCER_DURATION_OPTIONS.map((option) => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+	                              </select>
+	                            </td>
+	                            <td>
+	                              <select
+	                                aria-label={`Dimension ${dimension} gate`}
+	                                value={typeof gateSpec === "string" ? gateSpec : "sixteenth"}
+	                                onChange={(event) =>
+	                                  handleSequencerGateChange(dimension, event.target.value)
+	                                }
+	                              >
+	                                {SEQUENCER_DURATION_OPTIONS.map((option) => (
+	                                  <option key={option.value} value={option.value}>
+	                                    {option.label}
+	                                  </option>
+	                                ))}
+	                              </select>
+	                            </td>
+	                            {[0, 1, 2, 3].map((slotIndex) => {
+                              const sources = new Set(sequencerState.pitchRoute[slotIndex] ?? []);
+                              return (
+                                <td key={slotIndex}>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Route dimension ${dimension} to pitch ${slotIndex + 1}`}
+                                    checked={sources.has(dimension)}
+                                    onChange={(event) =>
+                                      handleSequencerPitchRouteChange(
+                                        slotIndex,
+                                        dimension,
+                                        event.target.checked
+                                      )
+                                    }
+                                  />
+                                </td>
+                              );
+                            })}
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Route dimension ${dimension} to MIDI`}
+                                checked={route.enabled}
+                                onChange={(event) =>
+                                  handleSequencerMidiRouteChange(dimension, (current) => ({
+                                    ...current,
+                                    enabled: event.target.checked
+                                  }))
+                                }
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                min={0}
+                                max={127}
+                                value={route.note}
+                                onChange={(event) => {
+                                  const value = Number.parseInt(event.target.value, 10);
+                                  handleSequencerMidiRouteChange(dimension, (current) => ({
+                                    ...current,
+                                    note: Number.isNaN(value) ? current.note : clampMidi(value)
+                                  }));
+                                }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                min={0}
+                                max={15}
+                                value={route.channel}
+                                onChange={(event) => {
+                                  const value = Number.parseInt(event.target.value, 10);
+                                  handleSequencerMidiRouteChange(dimension, (current) => ({
+                                    ...current,
+                                    channel: Number.isNaN(value) ? current.channel : Math.max(0, Math.min(15, value))
+                                  }));
+                                }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                min={0}
+                                max={127}
+                                value={route.velocity}
+                                onChange={(event) => {
+                                  const value = Number.parseInt(event.target.value, 10);
+                                  handleSequencerMidiRouteChange(dimension, (current) => ({
+                                    ...current,
+                                    velocity: Number.isNaN(value) ? current.velocity : clampVelocity(value)
+                                  }));
+                                }}
+                              />
+                            </td>
+	                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="tonnetz-sequencer-actions">
+                  <button
+                    type="button"
+                    onClick={handleSequencerPlay}
+                    disabled={!sequencerEnabled || isSequencerApplying || isSequencerPlaying || sequencerTotalBeats <= 0}
+                  >
+                    Play Sequencer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSequencerStop}
+                    disabled={!isSequencerPlaying}
+                  >
+                    Stop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSequencerClear}
+                    disabled={sequencerSelectedCount === 0 || isSequencerApplying}
+                  >
+                    Clear Sequencer
+                  </button>
+                </div>
+
+                <div className="tonnetz-sequencer-status">
+                  {isSequencerApplying && <div className="status info">Compiling sequencer…</div>}
+                  {sequencerError && <div className="status error">{sequencerError}</div>}
+                  <div>
+                    {sequencerEnabled ? "Enabled" : "Disabled"} · {sequencerSelectedCount} vertices · {sequencerTotalBeats.toFixed(2)} beats ·{" "}
+                    {sequencerPitchGateCount} pitch gates · {sequencerMidiEventCount} MIDI events
+                  </div>
+                  {isSequencerPlaying && (
+                    <progress max={1} value={sequencerProgress} aria-label="Sequencer progress" />
+                  )}
                 </div>
               </div>
             )}
@@ -2583,11 +4159,8 @@ export function TonnetzWidget({
             <div className="status info">
               Loop ready: {renderedPlayback.events.length} chords ·{" "}
               {renderedPlayback.totalSeconds.toFixed(2)} s ·{" "}
-              <a
-                href={`data:audio/midi;base64,${renderedPlayback.midiBase64}`}
-                download="tonnetz-loop.mid"
-              >
-                Download MIDI
+              <a href={midiDownload?.href} download={midiDownload?.fileName}>
+                {midiDownload?.label}
               </a>{" "}
               · Use the Piano Roll tab to view and control the loop.
             </div>
@@ -2633,8 +4206,20 @@ export function TonnetzWidget({
           <div className="tonnetz-panel" role="tabpanel">
             {optionsError && <div className="status error">{optionsError}</div>}
             {tilingError && <div className="status error">{tilingError}</div>}
+            {sequencerError && <div className="status error">{sequencerError}</div>}
             {loadingTiling && <div className="status info">Loading tiling…</div>}
-            <div className="tonnetz-canvas" ref={containerRef} />
+            <div className={sequencerEnabled ? "tonnetz-split-view" : "tonnetz-split-view tonnetz-split-view--single"}>
+              <div className="tonnetz-column">
+                <div className="tonnetz-column-header">Pitch Tonnetz</div>
+                <div className="tonnetz-canvas" ref={containerRef} />
+              </div>
+              {sequencerEnabled && (
+                <div className="tonnetz-column">
+                  <div className="tonnetz-column-header">Sequencer Tonnetz</div>
+                  <div className="tonnetz-canvas" ref={sequencerContainerRef} />
+                </div>
+              )}
+            </div>
           </div>
         )}
         {activeView === "piano-roll" && (
@@ -2648,11 +4233,7 @@ export function TonnetzWidget({
                 isPlaying={isLooping}
                 onPlay={handleLoopPlay}
                 onStop={handleLoopStop}
-                midiDownloadHref={
-                  renderedPlayback?.midiBase64
-                    ? `data:audio/midi;base64,${renderedPlayback.midiBase64}`
-                    : null
-                }
+                midiDownloadHref={midiDownload?.href ?? null}
                 beatGrid={renderedPlayback?.beatGrid ?? null}
                 appliedTrimWindow={activeTrimWindow}
                 pendingTrimWindow={pendingTrimWindow}

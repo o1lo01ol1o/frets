@@ -115,15 +115,15 @@ const DEFAULT_PROGRESSION = JSON.stringify(mozartExample, null, 2);
 
 const defaultServer = (() => {
   if (typeof window === "undefined") {
-    return "http://localhost:8080";
+    return "http://localhost:8081";
   }
   const { protocol, hostname } = window.location;
   if (protocol === "http:" || protocol === "https:") {
     const resolvedHost = hostname && hostname.trim().length > 0 ? hostname : "localhost";
     const scheme = protocol === "https:" ? "https" : "http";
-    return `${scheme}://${resolvedHost}:8080`;
+    return `${scheme}://${resolvedHost}:8081`;
   }
-  return "http://localhost:8080";
+  return "http://localhost:8081";
 })();
 
 const DEFAULT_TUNING_LIST = ["E2", "A2", "D3", "G3", "B3", "E4"] as const;
@@ -149,6 +149,19 @@ const CATEGORICAL_COLORS: readonly string[] = [
   "#fabebe",
   "#008080",
   "#aa6e28"
+] as const;
+
+const VIRIDIS_COLORS: readonly string[] = [
+  "#440154",
+  "#482878",
+  "#3E4A89",
+  "#31688E",
+  "#26828E",
+  "#1F9E89",
+  "#35B779",
+  "#6CCE59",
+  "#B4DD2C",
+  "#FDE725"
 ] as const;
 
 const normalizePitchClass = (value: number): number => ((value % 12) + 12) % 12;
@@ -752,7 +765,7 @@ function CompactApp() {
                 required
                 value={serverUrl}
                 onChange={(event) => setServerUrl(event.target.value)}
-                placeholder="http://localhost:8080"
+                placeholder="http://localhost:8081"
                 autoComplete="off"
               />
             </div>
@@ -1074,7 +1087,10 @@ function VoiceLeadingResult({ response, tuning, analysisSteps, customOverlays, s
               : cachedScaleInfo?.diffPitchClassNames && cachedScaleInfo.diffPitchClassNames.length > 0
               ? cachedScaleInfo.diffPitchClassNames
               : scaleDeviationPitchClasses.map((pc) => formatPitchClassLabel(pc));
-          const tonalityPc = typeof step.tonality === "number" ? ((step.tonality % 12) + 12) % 12 : undefined;
+          const tonalityPc =
+            typeof analysisStep?.tonality === "number"
+              ? normalizePitchClass(analysisStep.tonality)
+              : undefined;
           let resolvedRoot: string | undefined;
           if (
             tonalityPc !== undefined &&

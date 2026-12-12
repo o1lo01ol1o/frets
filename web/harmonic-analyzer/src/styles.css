@@ -241,6 +241,7 @@ button.secondary-button:hover {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+  width: min(1200px, 100%);
 }
 
 .integrated-header {
@@ -374,9 +375,9 @@ button.secondary-button:hover {
 
 .integrated-body {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 1.5rem;
-  align-items: flex-start;
+  align-items: stretch;
 }
 
 .fretboard-controls {
@@ -404,13 +405,11 @@ button.secondary-button:hover {
 }
 
 .integrated-column--left {
-  flex: 1 1 360px;
-  max-width: 520px;
-  min-width: 720px;
+  width: 100%;
 }
 
 .integrated-column--right {
-  flex: 1.4 1 520px;
+  width: 100%;
 }
 
 .integrated-stack-summary h3 {
@@ -859,6 +858,155 @@ button.secondary-button:hover {
   text-align: center;
 }
 
+.tonnetz-sequencer-controls {
+  width: 100%;
+}
+
+.tonnetz-sequencer-toprow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+  width: 100%;
+}
+
+.tonnetz-sequencer-toprow .field {
+  max-width: 220px;
+}
+
+.tonnetz-routing-matrix {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.tonnetz-routing-matrix table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.tonnetz-routing-matrix th,
+.tonnetz-routing-matrix td {
+  border: 1px solid rgba(15, 20, 25, 0.08);
+  padding: 0.45rem;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.tonnetz-routing-matrix th {
+  background: #f8fafc;
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.tonnetz-routing-matrix select,
+.tonnetz-routing-matrix input[type="number"] {
+  width: 100%;
+  min-width: 72px;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid rgba(15, 20, 25, 0.16);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.tonnetz-routing-matrix input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+}
+
+.tonnetz-sequencer-grid,
+.tonnetz-route-slots,
+.tonnetz-midi-routes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.tonnetz-sequencer-row,
+.tonnetz-route-slot,
+.tonnetz-midi-route {
+  border: 1px solid rgba(15, 20, 25, 0.08);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 0.75rem;
+}
+
+.tonnetz-sequencer-row,
+.tonnetz-route-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.tonnetz-route-slot span {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.tonnetz-route-slot label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+  color: #334155;
+}
+
+.tonnetz-midi-route {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.tonnetz-midi-route .tonnetz-toggle {
+  grid-column: 1 / -1;
+}
+
+.tonnetz-midi-route label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: #334155;
+}
+
+.tonnetz-midi-route input[type="number"] {
+  min-width: 0;
+  width: 100%;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid rgba(15, 20, 25, 0.16);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.tonnetz-sequencer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.tonnetz-sequencer-actions button {
+  min-width: 130px;
+}
+
+.tonnetz-sequencer-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: 100%;
+  font-size: 0.9rem;
+  color: #334155;
+}
+
+.tonnetz-sequencer-status progress {
+  width: min(420px, 100%);
+  height: 0.65rem;
+}
+
 .tonnetz-transpose-section {
   margin-top: 1.5rem;
 }
@@ -908,6 +1056,30 @@ button.secondary-button:hover {
   margin-bottom: 0.75rem;
 }
 
+.tonnetz-split-view {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.tonnetz-split-view--single {
+  grid-template-columns: 1fr;
+}
+
+.tonnetz-column {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tonnetz-column-header {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
 .tonnetz-record-controls {
   display: flex;
   align-items: center;
@@ -942,6 +1114,17 @@ button.secondary-button:hover {
   max-width: 100%;
   min-width: 720px;
   min-height: 480px;
+}
+
+.tonnetz-split-view .tonnetz-canvas {
+  min-width: 0;
+  width: 100%;
+}
+
+@media (max-width: 900px) {
+  .tonnetz-split-view {
+    grid-template-columns: 1fr;
+  }
 }
 
 .piano-roll {
@@ -1081,6 +1264,7 @@ button.secondary-button:hover {
 
 .tonnetz-svg {
   max-width: 100%;
+  max-height: 72vh;
   height: auto;
   display: block;
 }

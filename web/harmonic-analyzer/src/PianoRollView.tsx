@@ -16,10 +16,13 @@ const NOTE_NAMES: readonly string[] = [
   "B"
 ] as const;
 
-type RenderedChordEvent = {
+export type RenderedChordEvent = {
   onsetSeconds: number;
   durationSeconds: number;
-  midiNotes: number[];
+  midiNotes: readonly number[];
+  midiChannel?: number;
+  velocity?: number;
+  color?: string;
 };
 
 type FlattenedNote = {
@@ -27,14 +30,15 @@ type FlattenedNote = {
   onset: number;
   duration: number;
   midi: number;
+  color?: string;
 };
 
-type TrimWindow = {
+export type TrimWindow = {
   startSeconds: number;
   endSeconds: number;
 };
 
-type BeatGrid = {
+export type BeatGrid = {
   tempoBpm: number;
   meterBeats: number;
   meterBeatUnit: number;
@@ -45,10 +49,10 @@ type BeatGrid = {
   subdivisionsPerBeat: number | null;
 };
 
-type PianoRollGridMode = "seconds" | "beat-subdivision";
+export type PianoRollGridMode = "seconds" | "beat-subdivision";
 
 type PianoRollViewProps = {
-  events: RenderedChordEvent[];
+  events: readonly RenderedChordEvent[];
   totalSeconds: number;
   sourceTotalSeconds: number;
   progress: number;
@@ -67,6 +71,12 @@ type PianoRollViewProps = {
   snapToSubdivision: boolean;
   onSnapToSubdivisionChange: (value: boolean) => void;
   isApplyingTrim: boolean;
+  showTrimControls?: boolean;
+  playLabel?: string;
+  stopLabel?: string;
+  durationLabel?: string;
+  sourceDurationLabel?: string | null;
+  minPitchRows?: number;
 };
 
 const MIN_TRIM_DURATION = 0.01;
@@ -126,7 +136,13 @@ export default function PianoRollView({
   onGridModeChange,
   snapToSubdivision,
   onSnapToSubdivisionChange,
-  isApplyingTrim
+  isApplyingTrim,
+  showTrimControls = true,
+  playLabel = "Play Loop",
+  stopLabel = "Stop Loop",
+  durationLabel = "Loop",
+  sourceDurationLabel = "Source",
+  minPitchRows = 1
 }: PianoRollViewProps) {
   const uniqueId = useMemo(() => Math.random().toString(36).slice(2, 10), []);
   const gridPatternId = `piano-roll-grid-${uniqueId}`;
@@ -142,7 +158,8 @@ export default function PianoRollView({
           id: `${eventIndex}-${noteIndex}-${midi}`,
           midi,
           onset,
-          duration
+          duration,
+          color: event.color
         });
       });
     });
@@ -163,7 +180,7 @@ export default function PianoRollView({
   }, [notes]);
 
   const pitchPadding = 2;
-  const pitchRange = Math.max(1, maxMidi - minMidi + 1);
+  const pitchRange = Math.max(1, minPitchRows, maxMidi - minMidi + 1);
   const viewHeight = pitchRange + pitchPadding * 2;
   const viewWidth = Math.max(1, totalSeconds > 0 ? totalSeconds : 1);
   const normalizedProgress = Math.min(1, Math.max(0, progress));
@@ -372,10 +389,10 @@ export default function PianoRollView({
       <div className="piano-roll-toolbar">
         <div className="piano-roll-controls">
           <button type="button" onClick={onPlay} disabled={disablePlayback || isPlaying}>
-            Play Loop
+            {playLabel}
           </button>
           <button type="button" onClick={onStop} disabled={!isPlaying}>
-            Stop Loop
+            {stopLabel}
           </button>
           {midiDownloadHref && (
             <a className="piano-roll-download" href={midiDownloadHref} download="tonnetz-loop.mid">
@@ -385,16 +402,18 @@ export default function PianoRollView({
         </div>
         <div className="piano-roll-meta">
           <span>{notes.length} notes</span>
-          <span>Loop {formatSeconds(totalSeconds)} s</span>
-          <span>Source {formatSeconds(sourceRange)} s</span>
+          <span>{durationLabel} {formatSeconds(totalSeconds)} s</span>
+          {sourceDurationLabel && <span>{sourceDurationLabel} {formatSeconds(sourceRange)} s</span>}
           <span>{Math.round(normalizedProgress * 100)}% progress</span>
         </div>
       </div>
-      <div className="piano-roll-trim-summary">
-        Trim window: {formatSeconds(normalizedPending.startSeconds)}s → {formatSeconds(normalizedPending.endSeconds)}s (
-        {formatSeconds(pendingDuration)}s)
-      </div>
-      <div className="piano-roll-trim-controls">
+      {showTrimControls && (
+        <>
+          <div className="piano-roll-trim-summary">
+            Trim window: {formatSeconds(normalizedPending.startSeconds)}s → {formatSeconds(normalizedPending.endSeconds)}s (
+            {formatSeconds(pendingDuration)}s)
+          </div>
+          <div className="piano-roll-trim-controls">
         <div className="piano-roll-trim-row">
           <label htmlFor={`piano-roll-trim-start-${uniqueId}`}>
             Start
@@ -474,8 +493,10 @@ export default function PianoRollView({
               Beat Grid
             </button>
           </div>
-        </div>
-      </div>
+            </div>
+          </div>
+        </>
+      )}
       {notes.length === 0 && (
         <div className="status info">
           No notes in the current trim window. Adjust the start or end handles to include events.
@@ -584,7 +605,7 @@ export default function PianoRollView({
                   height={height}
                   rx={0.2}
                   ry={0.2}
-                  fill="#38bdf8"
+                  fill={note.color ?? "#38bdf8"}
                   opacity={0.85}
                 />
                 {width > 0.3 && (
@@ -602,8 +623,9 @@ export default function PianoRollView({
               </g>
             );
           })}
-          <g>
-            <line
+          {showTrimControls && (
+            <g>
+              <line
               x1={appliedStartX}
               x2={appliedStartX}
               y1={0}
@@ -704,7 +726,8 @@ export default function PianoRollView({
                 )}
               </>
             )}
-          </g>
+            </g>
+          )}
           <line
             x1={progressPosition}
             x2={progressPosition}

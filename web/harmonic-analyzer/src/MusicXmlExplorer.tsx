@@ -448,7 +448,10 @@ function MusicXmlViewer({
           });
           osmdInstanceRef.current = osmd;
         } else {
-          osmd.setContainer(target);
+          const reusableOsmd = osmd as OpenSheetMusicDisplay & {
+            setContainer?: (container: HTMLElement) => void;
+          };
+          reusableOsmd.setContainer?.(target);
         }
         osmd.setOptions({
           cursorsOptions: [
@@ -926,7 +929,7 @@ export default function MusicXmlExplorer({ serverUrl, onServerUrlChange }: Music
         renderMap.set(response.voiceId, response);
       });
       setVoiceRenderMap(renderMap);
-      const groupingModeNext: MusicXmlGroupMode = "measure";
+      const groupingModeNext: MusicXmlGroupMode = groupingMode;
       const onsetMap = new Map<number, { pitchClasses: Set<number>; measure?: number }>();
       const measureMap = new Map<number, { pitchClasses: Set<number>; onsetSeconds: number | null }>();
       const timelineList: MusicXmlRenderedNote[] = [];
@@ -1053,7 +1056,7 @@ export default function MusicXmlExplorer({ serverUrl, onServerUrlChange }: Music
       });
 
       const measureGroupsNext = sortedMeasureNumbers
-        .map((measureNumber) => {
+        .map((measureNumber): MeasureFretboardGroup | null => {
           const analysisStep = analysisStepByMeasure.get(measureNumber) ?? null;
           const degreeLabelsRecord = buildDegreeLabelRecord(analysisStep);
 
@@ -1206,7 +1209,7 @@ export default function MusicXmlExplorer({ serverUrl, onServerUrlChange }: Music
             type="url"
             value={serverUrl}
             onChange={(event) => onServerUrlChange?.(event.target.value)}
-            placeholder="http://localhost:8080"
+            placeholder="http://localhost:8081"
             autoComplete="off"
           />
         </div>

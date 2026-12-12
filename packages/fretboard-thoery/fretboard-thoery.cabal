@@ -21,6 +21,8 @@ library
     Chord.Names
     Data.Functor.Rix.Rep
     Data.HarmonicAnalysis
+    Data.HarmonicAnalysis.API.Handlers
+    Data.HarmonicAnalysis.API.Types
     Data.HarmonicAnalysis.ChainOfThirds
     Data.HarmonicAnalysis.Display
     Data.HarmonicAnalysis.HMatrix
@@ -35,17 +37,40 @@ library
     Data.MusicXML.Parse
     Data.MusicXML.Viridis
     Data.Tonnetz.AmmannBeekner
+    Data.Tonnetz.Boards
     Data.Tonnetz.Generalized
     Data.Tonnetz.Geometry
+    Data.Tonnetz.Honeycomb
+    Data.Tonnetz.Multigrid
+    Data.Tonnetz.Sequencer
+    Data.Tonnetz.SeventhChords
     Data.Tonnetz.Structures
+    Data.Tonnetz.Substitution
+    Data.Tonnetz.Tilings
+    Data.Tonnetz.Tuning
     Finger
     Finger.TH
     Fretboard
     Fretboard.AutomaticTuning
     Modulation
     Note
+    Tonnetz.Agda2HsSmoke
+    Tonnetz.Diatonic
+    Tonnetz.Inflation
+    Tonnetz.KeyPath
+    Tonnetz.Lattice
+    Tonnetz.Prim.Octaves
+    Tonnetz.Prim.Steps
+    Tonnetz.Register
+    Tonnetz.Sevenths
+    Tonnetz.Signature
+    Tonnetz.Tiling
+    Tonnetz.Triads
+    Tonnetz.Tuning
+    Tonnetz.Walk
 
   other-modules:
+    Data.HarmonicAnalysis.FFI
     Data.HarmonicAnalysis.Internal
     Paths_fretboard_thoery
 
@@ -66,6 +91,7 @@ library
     , directory
     , distributive
     , event-list
+    , filepath
     , fixed-length
     , free
     , hedgehog
@@ -92,7 +118,30 @@ library
     , vector-th-unbox
     , xml
 
+  -- gen holds Haskell extracted from agda/ by agda2hs.  Never edit it by
+  -- hand: change the Agda source and run agda2hs-sync.  prim holds the few
+  -- hand-written functions agda2hs cannot extract (agda/agda2hs-rewrites.yaml).
+  hs-source-dirs:   src gen prim
+  default-language: Haskell2010
+
+foreign-library fretboard-ios
+  type:             native-static
+  options:          standalone
   hs-source-dirs:   src
+  other-modules:    Data.HarmonicAnalysis.FFI
+  c-sources:        bridge/harmonic_bridge.c
+  include-dirs:     bridge
+  install-includes: harmonic_bridge.h
+  build-depends:
+    , aeson
+    , base
+    , bytestring
+    , directory
+    , filepath
+    , fretboard-thoery
+    , text
+
+  ghc-options:      -stubdir=ios-include
   default-language: Haskell2010
 
 benchmark harmonic-windowed-bench
@@ -119,13 +168,27 @@ test-suite fretboard-thoery-test
   hs-source-dirs:   test
   main-is:          Main.hs
   other-modules:
+    Spec.Agda2HsSmoke
     Spec.Fretboard
     Spec.HarmonicAnalysis
     Spec.HarmonicAnalysisHMatrix
+    Spec.Playback
+    Spec.TonnetzDiatonic
+    Spec.TonnetzHoneycomb
+    Spec.TonnetzKeyPath
+    Spec.TonnetzRegister
+    Spec.TonnetzSequencer
+    Spec.TonnetzSevenths
+    Spec.TonnetzSignature
+    Spec.TonnetzTiling
+    Spec.TonnetzTilings
+    Spec.TonnetzTuning
+    Spec.TonnetzWalk
 
   build-depends:
     , aeson
     , base
+    , base64-bytestring
     , bytestring
     , containers
     , directory
@@ -138,6 +201,7 @@ test-suite fretboard-thoery-test
     , tasty-hedgehog
     , tasty-hunit
     , tasty-quickcheck
+    , text
     , vector
 
   ghc-options:      -threaded -rtsopts -with-rtsopts=-N

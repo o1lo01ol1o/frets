@@ -40,3 +40,26 @@ node_modules/
 
 # Build artifacts
 build/music21_corpus_catalog.json
+/ios-app/HarmonicAnalyzer/Resources/music21_corpus_catalog.json
+/web/harmonic-analyzer/vite.config.ts.timestamp-*.mjs
+/web/harmonic-analyzer/src/generated/*.json.??????
+
+# Local tool sessions, transcripts and patch history
+/web/harmonic-analyzer/.pi-subagents/
+/web/harmonic-analyzer/.pi/patches/
+
+# Local study copy. See references/README.md for the source and licence.
+/references/arXiv-1611.02249v1/relational-pk-nets.pdf
+
+# Agda: build products, the library mirror written by agda-refresh-libs, and
+# machine-local registry files that hold absolute paths.
+*.agdai
+_build/
+**/_build/
+MAlonzo/
+/.agda/
+/.agda-mcp.json
+/external/
+# Scratch agda2hs output.  The canonical extraction is tracked under
+# packages/fretboard-thoery/gen and compared against this tree by the gates.
+/generated/

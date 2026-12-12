@@ -18,6 +18,15 @@ module Data.HarmonicAnalysis.Playback
     RenderedBeatGrid (..),
     RenderedPlaybackWindow (..),
     PlaybackError (..),
+    MidiNote (..),
+    MidiTuning (..),
+    assignMpeChannels,
+    mpeKeyAndBend,
+    midiNoteFromPitch,
+    midiNotePitch,
+    VoicedNote (..),
+    assignBendChannels,
+    noteBend,
     renderPlayback,
     playbackErrorMessage,
   )
@@ -50,6 +59,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Scientific (Scientific, toRealFloat)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -178,8 +188,42 @@ instance ToJSON PlaybackOptions where
 newtype ChordId = ChordId {unChordId :: Text}
   deriving (Eq, Ord, Show, Generic, NFData)
 
-newtype MidiNote = MidiNote {unMidiNote :: Word8}
+-- | A note and how far its pitch lies above it, in cents.  The cents are
+--   zero except in pure tuning, where they are within 50 either way.
+data MidiNote = MidiNote
+  { unMidiNote :: !Word8,
+    midiNoteCents :: !Double,
+    -- | The note equal temperament gives the pitch.  It is the nearest note
+    --   unless the recording says otherwise; in pure tuning it can lie
+    --   semitones away, and outside 0 to 127.  It changes nothing about the
+    --   sound: it is the note number an MPE receiver is sent, with the whole
+    --   distance as the bend.
+    midiNoteKey :: !Int
+  }
   deriving (Eq, Ord, Show, Generic, NFData)
+
+-- | A note from a pitch: a MIDI note number that may have a fraction.
+midiNoteFromPitch :: Scientific -> Either String MidiNote
+midiNoteFromPitch pitch
+  | nearest < 0 || nearest > 127 =
+      Left ("Invalid MIDI note (expected 0-127): " <> show pitch)
+  | otherwise =
+      Right
+        (MidiNote (fromIntegral nearest) (thousandths ((value - fromIntegral nearest) * 100)) nearest)
+  where
+    value = toRealFloat pitch :: Double
+    nearest = round value :: Int
+    thousandths x = fromIntegral (round (x * 1000) :: Integer) / 1000
+
+-- | The pitch of a note as a MIDI note number with a fraction.
+midiNotePitch :: MidiNote -> Double
+midiNotePitch (MidiNote note cents _) = fromIntegral note + cents / 100
+
+-- | A note's pitch for JSON: a whole number when it has no tuning.
+midiNoteJson :: MidiNote -> Value
+midiNoteJson note
+  | midiNoteCents note == 0 = toJSON (fromIntegral (unMidiNote note) :: Int)
+  | otherwise = toJSON (midiNotePitch note)
 
 data ChordEventKind
   = ChordBegan
@@ -207,7 +251,8 @@ instance FromJSON RecordingEvent where
         chordEventTime <- millisecondsField obj >>= ensureNonNegative "chord-on time"
         chordEventId <- ChordId <$> obj .: "id"
         notesRaw <- obj .: "notes"
-        chordEventNotes <- parseMidiNotes notesRaw
+        keysRaw <- obj .:? "keys"
+        chordEventNotes <- parseMidiNotes notesRaw keysRaw
         pure
           ChordEvent
             { chordEventKind = ChordBegan,
@@ -239,18 +284,18 @@ instance FromJSON RecordingEvent where
           then fail $ description <> " must be non-negative"
           else pure value
 
-      parseMidiNotes :: [Int] -> Parser (NonEmpty MidiNote)
-      parseMidiNotes rawNotes = do
+      parseMidiNotes :: [Scientific] -> Maybe [Int] -> Parser (NonEmpty MidiNote)
+      parseMidiNotes rawNotes rawKeys = do
         when (null rawNotes) $
           fail "Chord-on event must include at least one MIDI note"
+        nearest <- traverse (either fail pure . midiNoteFromPitch) rawNotes
         mapped <-
-          traverse
-            ( \n ->
-                if n < 0 || n > 127
-                  then fail $ "Invalid MIDI note (expected 0-127): " <> show n
-                  else pure (MidiNote (fromIntegral n))
-            )
-            rawNotes
+          case rawKeys of
+            Nothing -> pure nearest
+            Just keys
+              | length keys == length nearest ->
+                  pure (zipWith (\note key -> note {midiNoteKey = key}) nearest keys)
+              | otherwise -> fail "Chord-on event must give one key for each note"
         let (firstNote : rest) = mapped
         pure (firstNote :| rest)
 
@@ -271,11 +316,8 @@ instance ToJSON RecordingEvent where
         [ "type" .= String "chord-on",
           "at" .= secondsToMilliseconds chordEventTime,
           "id" .= unChordId chordEventId,
-          "notes"
-            .= maybe
-              ([] :: [Int])
-              (fmap (fromIntegral . unMidiNote) . NE.toList)
-              chordEventNotes
+          "notes" .= maybe [] (fmap midiNoteJson . NE.toList) chordEventNotes,
+          "keys" .= maybe [] (fmap midiNoteKey . NE.toList) chordEventNotes
         ]
     ChordEvent {chordEventKind = ChordEnded, chordEventTime, chordEventId} ->
       object
@@ -307,7 +349,11 @@ data RenderedChordSpan = RenderedChordSpan
   { rcsId :: !Text,
     rcsOnsetSeconds :: !Rational,
     rcsDurationSeconds :: !Rational,
-    rcsMidiNotes :: ![Int]
+    rcsMidiNotes :: ![Int],
+    -- | The notes' pitches as MIDI note numbers with fractions.
+    rcsPitches :: ![Double],
+    -- | The notes equal temperament gives the pitches.
+    rcsKeys :: ![Int]
   }
   deriving (Eq, Show, Generic, NFData)
 
@@ -317,7 +363,9 @@ instance ToJSON RenderedChordSpan where
       [ "id" .= rcsId,
         "onsetSeconds" .= secondsToScientific rcsOnsetSeconds,
         "durationSeconds" .= secondsToScientific rcsDurationSeconds,
-        "midiNotes" .= rcsMidiNotes
+        "midiNotes" .= rcsMidiNotes,
+        "pitches" .= rcsPitches,
+        "keys" .= rcsKeys
       ]
 
 data RenderedPlaybackWindow = RenderedPlaybackWindow
@@ -360,6 +408,8 @@ instance ToJSON RenderedBeatGrid where
 
 data RenderedPlayback = RenderedPlayback
   { rpMidiBase64 :: !Text,
+    -- | The same recording for an MPE receiver.
+    rpMidiMpeBase64 :: !Text,
     rpEvents :: ![RenderedChordSpan],
     rpTotalSeconds :: !Rational,
     rpSourceTotalSeconds :: !Rational,
@@ -372,6 +422,7 @@ instance ToJSON RenderedPlayback where
   toJSON RenderedPlayback {..} =
     object
       [ "midiBase64" .= rpMidiBase64,
+        "midiMpeBase64" .= rpMidiMpeBase64,
         "totalSeconds" .= secondsToScientific rpTotalSeconds,
         "sourceTotalSeconds" .= secondsToScientific rpSourceTotalSeconds,
         "window" .= rpWindow,
@@ -412,8 +463,10 @@ renderPlayback PlaybackRequest {playbackEvents, playbackOptions}
               (playbackQuantization playbackOptions)
               appliedWindow
               trimmedTimeline
-      midiBytes <- timelineToMidi tempo trimmedTimeline
+      midiBytes <- timelineToMidi TuningStandard tempo trimmedTimeline
+      mpeBytes <- timelineToMidi TuningMpe tempo trimmedTimeline
       let encoded = T.decodeUtf8 (Base64.encode midiBytes)
+          encodedMpe = T.decodeUtf8 (Base64.encode mpeBytes)
           renderedSpans =
             fmap
               ( \ChordSpan {..} ->
@@ -421,13 +474,16 @@ renderPlayback PlaybackRequest {playbackEvents, playbackOptions}
                     { rcsId = unChordId spanId,
                       rcsOnsetSeconds = spanOnset,
                       rcsDurationSeconds = spanDuration,
-                      rcsMidiNotes = fmap (fromIntegral . unMidiNote) (NE.toList spanNotes)
+                      rcsMidiNotes = fmap (fromIntegral . unMidiNote) (NE.toList spanNotes),
+                      rcsPitches = fmap midiNotePitch (NE.toList spanNotes),
+                      rcsKeys = fmap midiNoteKey (NE.toList spanNotes)
                     }
               )
               (timelineSpans trimmedTimeline)
       pure
         RenderedPlayback
           { rpMidiBase64 = encoded,
+            rpMidiMpeBase64 = encodedMpe,
             rpEvents = renderedSpans,
             rpTotalSeconds = timelineTotal trimmedTimeline,
             rpSourceTotalSeconds = timelineTotal padded,
@@ -749,8 +805,18 @@ maximumEnd = foldl' (\acc spanItem -> max acc (spanOnset spanItem + spanDuration
 --------------------------------------------------------------------------------
 -- MIDI rendering
 
-timelineToMidi :: Rational -> Timeline -> Either PlaybackError BS.ByteString
-timelineToMidi tempo Timeline {timelineSpans, timelineTotal} = do
+-- | How a tuned note is written for a MIDI receiver.  The sound is the same.
+data MidiTuning
+  = -- | The nearest note on a channel bent by at most 50 cents, with a bend
+    --   range of two semitones: what every synth assumes unless told.
+    TuningStandard
+  | -- | MPE: one note to a channel, sent as the note equal temperament gives
+    --   it with the whole distance as its bend, in a range of 48 semitones.
+    TuningMpe
+  deriving (Eq, Show)
+
+timelineToMidi :: MidiTuning -> Rational -> Timeline -> Either PlaybackError BS.ByteString
+timelineToMidi tuning tempo Timeline {timelineSpans, timelineTotal} = do
   let ticksPerQuarter :: Integer
       ticksPerQuarter = 480
       mpqn :: Integer
@@ -758,7 +824,6 @@ timelineToMidi tempo Timeline {timelineSpans, timelineTotal} = do
         let microsPerMinute = 60 * 1000000
             micros = round (toRational microsPerMinute / tempo)
          in max 1 micros
-      channel = ChannelMsg.toChannel 0
       velocityOn = VoiceMsg.toVelocity 96
       velocityOff = VoiceMsg.toVelocity 0
       mpqnTempo :: MidiMeta.Tempo
@@ -767,42 +832,70 @@ timelineToMidi tempo Timeline {timelineSpans, timelineTotal} = do
       toTicks :: Rational -> Integer
       toTicks seconds =
         round (seconds * tempo / 60 * fromIntegral (ticksPerQuarter :: Integer))
-      noteEvents ::
-        [(Integer, MidiEvent.T)]
+      voiceEvent :: Int -> VoiceMsg.T -> MidiEvent.T
+      voiceEvent onChannel body =
+        MidiEvent.MIDIEvent
+          (ChannelMsg.Cons (ChannelMsg.toChannel onChannel) (ChannelMsg.Voice body))
+      -- Each note with its start and end in ticks, in the order of the timeline.
+      timedNotes :: [(Integer, Integer, MidiNote)]
+      timedNotes =
+        [ (startTicks, max (startTicks + 1) (toTicks (spanOnset + spanDuration)), note)
+          | ChordSpan {spanOnset, spanDuration, spanNotes} <- timelineSpans,
+            let startTicks = toTicks spanOnset,
+            note <- NE.toList spanNotes
+        ]
+      voiced =
+        case tuning of
+          TuningStandard -> assignBendChannels timedNotes
+          TuningMpe -> assignMpeChannels timedNotes
+      -- At one tick, notes end before channels are bent and bent before notes
+      -- start.
+      noteEvents :: [((Integer, Int), MidiEvent.T)]
       noteEvents =
         concatMap
-          ( \ChordSpan {spanOnset, spanDuration, spanNotes} ->
-              let startTicks = toTicks spanOnset
-                  endTicks = toTicks (spanOnset + spanDuration)
-                  safeEnd = max (startTicks + 1) endTicks
-               in concatMap
-                    ( \note ->
-                        [ ( startTicks,
-                            MidiEvent.MIDIEvent
-                              ( ChannelMsg.Cons
-                                  channel
-                                  (ChannelMsg.Voice (VoiceMsg.NoteOn (VoiceMsg.toPitch (fromIntegral (unMidiNote note))) velocityOn))
-                              )
-                          ),
-                          ( safeEnd,
-                            MidiEvent.MIDIEvent
-                              ( ChannelMsg.Cons
-                                  channel
-                                  (ChannelMsg.Voice (VoiceMsg.NoteOff (VoiceMsg.toPitch (fromIntegral (unMidiNote note))) velocityOff))
-                              )
-                          )
-                        ]
-                    )
-                    (NE.toList spanNotes)
+          ( \VoicedNote {..} ->
+              let pitch = VoiceMsg.toPitch vnKey
+               in [ ((vnStart, 1), voiceEvent vnChannel (VoiceMsg.PitchBend (bendCentre + bend)))
+                    | Just bend <- [vnNewBend]
+                  ]
+                    <> [ ((vnStart, 2), voiceEvent vnChannel (VoiceMsg.NoteOn pitch velocityOn)),
+                         ((vnEnd, 0), voiceEvent vnChannel (VoiceMsg.NoteOff pitch velocityOff))
+                       ]
           )
-          timelineSpans
+          voiced
+      control onChannel (controller, value) =
+        ((0, 0), voiceEvent onChannel (VoiceMsg.Control (VoiceMsg.toController controller) value))
+      -- Registered parameter 0 is the bend range: set it, then close the
+      -- parameter.
+      bendRange semitones = [(101, 0), (100, 0), (6, semitones), (38, 0), (101, 127), (100, 127)]
+      -- Registered parameter 6 on the first channel makes the other fifteen
+      -- one MPE instrument.
+      mpeZone = [(101, 0), (100, 6), (6, length mpeChannels), (101, 127), (100, 127)]
+      channelsOf notes = Set.toList (Set.fromList (fmap vnChannel notes))
+      rangeEvents :: [((Integer, Int), MidiEvent.T)]
+      rangeEvents =
+        case tuning of
+          -- Every channel that is bent gets its bend range first.
+          TuningStandard ->
+            [ control bent message
+              | bent <- channelsOf [note | note@VoicedNote {vnNewBend = Just _} <- voiced],
+                message <- bendRange bendRangeSemitones
+            ]
+          TuningMpe ->
+            fmap (control 0) mpeZone
+              <> [ control member message
+                   | member <- channelsOf voiced,
+                     message <- bendRange mpeBendRangeSemitones
+                 ]
+      meta time body = ((time, 3), MidiEvent.MetaEvent body)
       absoluteEvents =
-        sortOn fst $
-          [ (0, MidiEvent.MetaEvent (MidiMeta.TrackName "Tonnetz Recording")),
-            (0, MidiEvent.MetaEvent (MidiMeta.SetTempo mpqnTempo))
+        fmap (\((time, _), body) -> (time, body)) . sortOn fst $
+          [ ((0, -2), MidiEvent.MetaEvent (MidiMeta.TrackName "Tonnetz Recording")),
+            ((0, -1), MidiEvent.MetaEvent (MidiMeta.SetTempo mpqnTempo))
           ]
+            <> rangeEvents
             <> noteEvents
-            <> [ (toTicks timelineTotal, MidiEvent.MetaEvent MidiMeta.EndOfTrack)]
+            <> [meta (toTicks timelineTotal) MidiMeta.EndOfTrack]
       relEvents = absoluteToRelative absoluteEvents
       track = relEvents
       timeDivision =
@@ -815,12 +908,151 @@ timelineToMidi tempo Timeline {timelineSpans, timelineTotal} = do
       midiStrict = BL.toStrict (MidiSave.toByteString midiFile)
   pure midiStrict
 
+-- | A note of the timeline with the channel it is sent on.
+data VoicedNote = VoicedNote
+  { vnStart :: !Integer,
+    vnEnd :: !Integer,
+    vnNote :: !MidiNote,
+    -- | The note number it is sent as.
+    vnKey :: !Int,
+    vnChannel :: !Int,
+    -- | The bend to set on the channel before the note starts, in bend steps
+    --   from the centre, when the channel is not already bent so.
+    vnNewBend :: !(Maybe Int)
+  }
+  deriving (Eq, Show)
+
+-- | The centre of the 14-bit pitch bend, and the range every bent channel is
+--   set to, in semitones either way.
+bendCentre :: Int
+bendCentre = 8192
+
+bendRangeSemitones :: Int
+bendRangeSemitones = 2
+
+-- | How far a note is bent, in bend steps from the centre.
+noteBend :: MidiNote -> Int
+noteBend note =
+  round (midiNoteCents note / (100 * fromIntegral bendRangeSemitones) * fromIntegral bendCentre)
+
+-- | The channels a bent note may use: all but the first and the drum channel.
+bendChannels :: [Int]
+bendChannels = [1 .. 8] <> [10 .. 15]
+
+-- | Give every note a channel.  MIDI bends pitch for a whole channel, not for
+--   one note.  A note without tuning stays on the first channel.  A tuned note
+--   goes to a channel bent by its cents: one already bent so if there is one;
+--   otherwise the channel that has been silent longest, so the dying sound of
+--   an earlier note is not retuned; and when every channel is sounding, the
+--   one whose bend is closest, so that nothing sounding is cut off or retuned.
+--   The notes are taken in the order given, which is the order they start.
+assignBendChannels :: [(Integer, Integer, MidiNote)] -> [VoicedNote]
+assignBendChannels = go (Map.fromList [(bent, (Nothing, 0)) | bent <- bendChannels])
+  where
+    -- Each channel's bend and the tick its last note ends.
+    go :: Map Int (Maybe Int, Integer) -> [(Integer, Integer, MidiNote)] -> [VoicedNote]
+    go _ [] = []
+    go channels ((start, end, note) : rest)
+      | bend == 0 = VoicedNote start end note nearest 0 Nothing : go channels rest
+      | otherwise =
+          VoicedNote start end note nearest chosen newBend
+            : go (Map.insert chosen (Just chosenBend, max end busyUntil) channels) rest
+      where
+        bend = noteBend note
+        nearest = fromIntegral (unMidiNote note)
+        states = Map.toList channels
+        sameBend = [bent | (bent, (Just current, _)) <- states, current == bend]
+        silent = sortOn snd [(bent, until') | (bent, (_, until')) <- states, until' <= start]
+        closest =
+          sortOn
+            snd
+            [(bent, abs (maybe 0 id current - bend)) | (bent, (current, _)) <- states]
+        (chosen, chosenBend, newBend) =
+          case (sameBend, silent, closest) of
+            (bent : _, _, _) -> (bent, bend, Nothing)
+            ([], (bent, _) : _, _) -> (bent, bend, Just bend)
+            ([], [], (bent, _) : _) ->
+              (bent, maybe 0 id (fst (channels Map.! bent)), Nothing)
+            ([], [], []) -> (0, 0, Nothing)
+        busyUntil = maybe 0 snd (Map.lookup chosen channels)
+
+-- | The bend range of an MPE note, in semitones either way, and the channels
+--   its notes use: all but the first, which speaks for the whole instrument.
+mpeBendRangeSemitones :: Int
+mpeBendRangeSemitones = 48
+
+mpeChannels :: [Int]
+mpeChannels = [1 .. 15]
+
+-- | An MPE bend as semitones.
+mpeBendSemitones :: Int -> Double
+mpeBendSemitones bend =
+  fromIntegral bend * fromIntegral mpeBendRangeSemitones / fromIntegral bendCentre
+
+-- | The bend that carries a pitch from a note number, in bend steps.
+mpeBendFrom :: Int -> Double -> Int
+mpeBendFrom key pitch =
+  max (negate bendCentre) . min (bendCentre - 1) . round $
+    (pitch - fromIntegral key) / fromIntegral mpeBendRangeSemitones * fromIntegral bendCentre
+
+-- | The note number an MPE note is sent as and its bend: the note equal
+--   temperament gives it, when that is a MIDI note within reach of the bend,
+--   and otherwise the nearest note.
+mpeKeyAndBend :: MidiNote -> (Int, Int)
+mpeKeyAndBend note
+  | reachable = (key, mpeBendFrom key pitch)
+  | otherwise = (nearest, mpeBendFrom nearest pitch)
+  where
+    pitch = midiNotePitch note
+    key = midiNoteKey note
+    nearest = fromIntegral (unMidiNote note)
+    reachable =
+      key >= 0
+        && key <= 127
+        && abs (pitch - fromIntegral key) <= fromIntegral mpeBendRangeSemitones
+
+-- | Give every note a channel of its own, as MPE asks: the channel that has
+--   been silent longest, bent for this note.  When all fifteen are sounding
+--   the note shares one: the channel, and the note number on it, that come
+--   closest to its pitch.  It is then up to half a semitone out, and nothing
+--   sounding is cut off or retuned.  The notes are taken in the order given,
+--   which is the order they start.
+assignMpeChannels :: [(Integer, Integer, MidiNote)] -> [VoicedNote]
+assignMpeChannels = go (Map.fromList [(member, (0, 0)) | member <- mpeChannels])
+  where
+    -- Each channel's bend and the tick its last note ends.
+    go :: Map Int (Int, Integer) -> [(Integer, Integer, MidiNote)] -> [VoicedNote]
+    go _ [] = []
+    go channels ((start, end, note) : rest) =
+      case (silent, shared) of
+        ((member, current) : _, _) ->
+          VoicedNote start end note key member (if current == bend then Nothing else Just bend)
+            : go (Map.insert member (bend, end) channels) rest
+        ([], (_, member, sharedKey, current, busyUntil) : _) ->
+          VoicedNote start end note sharedKey member Nothing
+            : go (Map.insert member (current, max end busyUntil) channels) rest
+        ([], []) -> VoicedNote start end note key 0 Nothing : go channels rest
+      where
+        (key, bend) = mpeKeyAndBend note
+        pitch = midiNotePitch note
+        states = Map.toList channels
+        silent =
+          fmap (\(member, current, _) -> (member, current)) . sortOn (\(_, _, free) -> free) $
+            [(member, current, free) | (member, (current, free)) <- states, free <= start]
+        shared =
+          sortOn
+            (\(miss, _, _, _, _) -> miss)
+            [ (abs (pitch - fromIntegral fitted - mpeBendSemitones current), member, fitted, current, busyUntil)
+              | (member, (current, busyUntil)) <- states,
+                let fitted = max 0 (min 127 (round (pitch - mpeBendSemitones current)))
+            ]
+
 absoluteToRelative ::
   [(Integer, MidiEvent.T)] ->
   EventList.T MidiMeta.ElapsedTime MidiEvent.T
 absoluteToRelative events =
   let sorted = sortOn fst events
-      go [] _acc _prev = []
+      go [] acc _prev = acc
       go ((timeStamp, body) : rest) acc prevTime =
         let delta = max 0 (timeStamp - prevTime)
             deltaElapsed = MidiMeta.toElapsedTime delta

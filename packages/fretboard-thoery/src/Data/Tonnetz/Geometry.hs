@@ -5,6 +5,7 @@ module Data.Tonnetz.Geometry
     TonnetzCoordinate (..),
     TonnetzFace (..),
     loadAmmannBeeknerGeometry,
+    loadAmmannBeeknerGeometryFromPath,
   )
 where
 
@@ -65,5 +66,9 @@ instance FromJSON TonnetzFace where
 loadAmmannBeeknerGeometry :: IO (Either String [TonnetzFace])
 loadAmmannBeeknerGeometry = do
   path <- getDataFileName "data/tonnetz/ammann-beekner-geometry.json"
+  loadAmmannBeeknerGeometryFromPath path
+
+loadAmmannBeeknerGeometryFromPath :: FilePath -> IO (Either String [TonnetzFace])
+loadAmmannBeeknerGeometryFromPath path = do
   contents <- BS.readFile path
   pure (eitherDecodeStrict' contents)

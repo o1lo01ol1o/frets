@@ -164,7 +164,7 @@ cAeolian :: HeptatonicScale (Mod 12)
 cAeolian = transposeToC $ succMode (succMode (succMode (succMode (succMode cIonian))))
 
 cLocrian :: HeptatonicScale (Mod 12)
-cLocrian =  transposeToC $ succMode (succMode (succMode (succMode (succMode cIonian))))
+cLocrian = transposeToC $ succMode (succMode (succMode (succMode (succMode (succMode cIonian)))))
 
 cModes :: [HeptatonicScale (Mod 12)]
 cModes =

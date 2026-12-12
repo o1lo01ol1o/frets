@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agda": {
+      "command": "nix",
+      "args": ["run", ".#fretboard-agda-mcp-server"],
+      "env": {
+        "AGDA_MCP_COMMAND_TIMEOUT_MS": "600000"
+      }
+    }
+  }
+}

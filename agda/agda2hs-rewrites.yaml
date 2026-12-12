@@ -1,0 +1,16 @@
+# Agda functions that are not extracted, each mapped to a hand-written Haskell
+# function under packages/fretboard-thoery/prim.  Every entry is trusted code:
+# the Agda module it names must say what ties the two definitions together.
+rewrites:
+  - from: "Tonnetz.Prim.Steps.stepOctave"
+    to: "stepOctave"
+    importing: "Tonnetz.Prim.Steps"
+  - from: "Tonnetz.Prim.Steps.stepIndex"
+    to: "stepIndex"
+    importing: "Tonnetz.Prim.Steps"
+  - from: "Tonnetz.Prim.Octaves.noteOctave"
+    to: "noteOctave"
+    importing: "Tonnetz.Prim.Octaves"
+  - from: "Tonnetz.Prim.Octaves.noteClass"
+    to: "noteClass"
+    importing: "Tonnetz.Prim.Octaves"

@@ -69,6 +69,9 @@ computeGeneralizedTiling interpretation degree (stepX, _stepDiag, stepY) baseMid
               psVertexCoords = fmap toCoordinate coords,
               psPitchClasses = pitchClasses,
               psMidiNotes = midiNotes,
+              psCents = fmap vnCents notes,
+              psTempered = fmap vnTempered notes,
+              psOwnNotes = False,
               psChordPrimary = chordPrimaryText,
               psChordAliases = chordAliasTexts
             }
@@ -85,10 +88,15 @@ computeGeneralizedTiling interpretation degree (stepX, _stepDiag, stepY) baseMid
        in VertexNote
             { vnCoordinate = toCoordinate coord,
               vnMidi = midi,
+              vnCents = 0,
+              vnRatio = Nothing,
+              vnTempered = midi,
               vnPitchClass = pitchClass,
               vnPitchClassName = pitchName,
               vnNoteName = noteLabel,
-              vnOctave = octave
+              vnOctave = octave,
+              vnSuffix = "",
+              vnKey = Nothing
             }
 
 gridRadius :: Int

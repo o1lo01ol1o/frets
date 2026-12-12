@@ -94,6 +94,13 @@ nix --extra-experimental-features "nix-command flakes" profile install nixpkgs#d
 
 ## Usage
 
+### Tonnetz composition
+
+The [Tonnetz study](docs/tonnetz-study/README.md) shows how moving between
+two lines of seventh chords changes the phrase while preserving the final
+voicing. It includes an Agda proof, a Haskell player generator and
+[15 MIDI and MP3 examples](docs/tonnetz-study/tonnetz-studies.zip).
+
 ### Basic Harmonic Analysis
 
 ```haskell

@@ -1,0 +1,275 @@
+<meta charset="utf-8">
+<div id="tonnetz-paths">
+  <style>
+    #tonnetz-paths {
+      --unit: var(--font-size-base, 1rem);
+      --ink: var(--foreground, CanvasText);
+      --paper: var(--background, Canvas);
+      --quiet: var(--muted-foreground, GrayText);
+      --first: var(--viz-series-1, LinkText);
+      --second: var(--viz-series-2, VisitedText);
+      display: grid;
+      gap: calc(.7 * var(--unit));
+    }
+    #tonnetz-paths .tn-map { display: block; width: 100%; }
+    #tonnetz-paths [data-extra]:empty, #tonnetz-paths [data-choices]:empty { display: none; }
+    #tonnetz-paths .tn-path { display: flex; flex-wrap: wrap; gap: calc(.4 * var(--unit)); }
+    #tonnetz-paths .tn-path span { padding-block: calc(.25 * var(--unit)); }
+    #tonnetz-paths .tn-path .now { color: var(--ink); font-weight: 500; }
+    #tonnetz-paths .tn-swatch { display: inline-block; vertical-align: middle;
+      width: calc(.6 * var(--unit)); height: calc(.6 * var(--unit)); margin-inline-end: calc(.3 * var(--unit)); }
+  </style>
+  <div class="viz-row" data-modes role="group" aria-label="Study"></div>
+  <svg class="tn-map" role="img"></svg>
+  <div data-slide hidden>
+    <label class="form-label">
+      <span data-cross></span>
+      <input class="form-range" type="range" min="0" step="1">
+    </label>
+  </div>
+  <div class="tn-path" aria-live="polite"></div>
+  <div class="viz-row">
+    <button class="btn btn-primary" type="button" data-play>Play</button>
+    <button class="btn" type="button" data-undo>Undo</button>
+    <span class="tabular-nums text-small" data-info></span>
+    <span class="text-small text-muted" data-sounding></span>
+  </div>
+  <div class="viz-row" data-choices role="group" aria-label="Change the path"></div>
+  <div class="viz-row" data-extra></div>
+  <div class="text-destructive" role="alert"></div>
+</div>
+<script>
+(() => {
+  const books = __SCORE__;
+  const root = document.getElementById("tonnetz-paths");
+  const get = selector => root.querySelector(selector);
+  const map = get(".tn-map"), strip = get(".tn-path"), modes = get("[data-modes]");
+  const play = get("[data-play]"), undo = get("[data-undo]"), info = get("[data-info]");
+  const choices = get("[data-choices]"), extra = get("[data-extra]"), sounding = get("[data-sounding]");
+  const color = k => k === 1 ? "var(--first)" : "var(--second)";
+  const slider = get("input"), caption = get("[data-cross]");
+  const initial = i => ({book:i, index:books[i].start ?? 0, pin:false});
+  let state = initial(0), history = [], preview = [], ctx, bus, timer, tick = -1;
+  const book = () => books[state.book], item = () => book().items[state.index];
+  const valid = s => Number.isInteger(s?.book) && Number.isInteger(s?.index)
+    && books[s.book]?.items[s.index] && (!s.pin || books[s.book].items[s.index].pin);
+  function button(parent, label, action, selected) {
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.type = "button";
+    b.textContent = label;
+    b.onclick = action;
+    if (selected !== undefined) b.setAttribute("aria-pressed", String(selected));
+    parent.append(b);
+    return b;
+  }
+  function mark(tag, attrs, parent=map) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, v));
+    parent.append(el);
+    return el;
+  }
+  const key = ([x,y]) => x + "," + y;
+  function draw() {
+    const width = map.clientWidth;
+    if (!width) return;
+    const {mesh,labels} = book(), {lines,score,edits,stops} = item();
+    const points = lines.flat();
+    const fit = labels && (item().slider || labels.length <= 7) ? labels.map(l => l[0]) :
+      edits?.length ? points.concat(edits.flatMap(e => e[2])) : points;
+    const [xs,ys] = [0,1].map(n => fit.map(p => p[n]));
+    const wide = Math.max(...xs) - Math.min(...xs), tall = Math.max(...ys) - Math.min(...ys);
+    const unit = parseFloat(getComputedStyle(root).fontSize) || 14;
+    const scale = Math.min((width-(stops ? 7 : 5)*unit)/Math.max(1,wide),17*unit/Math.max(1,tall));
+    const height = Math.round(tall*scale+(stops ? 4.7 : 3.4)*unit);
+    const ox = (width - wide*scale)/2 - Math.min(...xs)*scale;
+    const oy = (height - tall*scale)/2 - Math.min(...ys)*scale;
+    const where = ([x,y]) => [ox + scale*x,oy + scale*y];
+    const coords = ps => ps.map(p => where(p).join(",")).join(" ");
+    const frames = score.frames;
+    map.setAttribute("height", height);
+    map.setAttribute("aria-label", book().title + " · " + frames.map(f => f[3]).join(" → "));
+    map.replaceChildren();
+    const edges = new Set();
+    for (const f of mesh) f.forEach((v,i) => {
+      const u = f[(i+1)%f.length], id = [key(v),key(u)].sort().join("|");
+      if (edges.has(id)) return;
+      edges.add(id);
+      const [x1,y1] = where(u), [x2,y2] = where(v);
+      mark("line",{x1,y1,x2,y2,stroke:"var(--quiet)","stroke-opacity":.32,"stroke-width":1.25});
+    });
+    if (preview.length) mark("polygon",{points:coords(preview), fill:color(1),"fill-opacity":.15});
+    lines.forEach((line,i) => {
+      const style = {stroke:color(i+1),fill:"none","stroke-width":3.5,
+        "stroke-linejoin":"round","stroke-dasharray":i ? "9 4" : "none"};
+      const tracing = stops && tick >= 0;
+      mark("polyline",{...style,points:coords(line),opacity:tracing ? .25 : 1});
+      if (tracing && tick) mark("polyline",{...style,points:coords(line.slice(0,tick+1))});
+    });
+    const active = new Map(stops
+      ? stops.map(([p,label]) => [key(p),{p,label,k:1}])
+      : frames.map(([,k,p,label]) => [key(p),{p,label,k}]));
+    const all = [...active.values()];
+    if (item().rung) {
+      const [p,label] = item().rung;
+      all.push({p,label,k:1});
+    }
+    for (const [p,label] of labels || []) if (!active.has(key(p))) all.push({p,label,k:0});
+    const used = [];
+    for (const {p,label,k} of all) {
+      const [x,y] = where(p), selected = tick >= (stops ? 1 : 0) && key(frames[tick][2]) === key(p);
+      const text = mark("text",{x,y,"dominant-baseline":"central","text-anchor":"middle",
+        fill:k ? "var(--ink)" : "var(--quiet)","font-weight":k?500:400});
+      const parts = stops ? label : [label];
+      const sizes = parts.map((part,i) => {
+        const row = mark("tspan",{x,y:y+(i-(parts.length-1)/2)*1.25*unit},text);
+        row.textContent = part;
+        if (stops && !i) row.setAttribute("class","text-small");
+        return row.getComputedTextLength();
+      });
+      const w = Math.max(...sizes)+unit, h = (stops ? 3.1 : 1.8)*unit;
+      const near = used.some(([cx,cy,cw]) => Math.abs(x-cx)<(cw+w)/2+1 && Math.abs(y-cy)<h+1);
+      if (!k && (near || x<w/2 || x>width-w/2 || y<h/2 || y>height-h/2)) {
+        text.remove();
+        continue;
+      }
+      used.push([x,y,w]);
+      const box = {x:x-w/2,y:y-h/2,width:w,height:h,rx:stops ? unit*.7 : h/2};
+      mark("rect",{...box,fill:"var(--paper)"});
+      if (k) mark("rect",{...box,fill:color(k),"fill-opacity":selected ? .32 : .12});
+      if (selected) mark("circle",{cx:x,cy:y-h*.72,r:3.5,fill:color(frames[tick][1])});
+      map.append(text);
+    }
+  }
+  function highlight(i) {
+    tick = i;
+    const f = item().score.frames[i];
+    sounding.textContent = f ? f[4] : "";
+    Array.from(strip.children).forEach((el,j) => {
+      el.className = i === j ? "now" : "text-muted";
+      el.style.background = i === j ? "var(--accent, Canvas)" : "";
+    });
+    draw();
+  }
+  function stop() {
+    clearTimeout(timer);
+    if (bus) {
+      const t = ctx.currentTime;
+      bus.gain.setTargetAtTime(0,t,.008);
+      const old = bus;
+      setTimeout(() => old.disconnect(),70);
+      bus = null;
+    }
+    play.textContent = "Play";
+    highlight(-1);
+  }
+  play.onclick = async () => {
+    if (bus) { stop(); return; }
+    const score = item().score;
+    try {
+      ctx ||= new (window.AudioContext || window.webkitAudioContext)();
+      await ctx.resume();
+      if (bus || score !== item().score) return;
+      bus = ctx.createGain();
+      bus.connect(ctx.destination);
+      const start = ctx.currentTime+.06;
+      for (const [offset,duration,hz] of score.tones) {
+        const osc = ctx.createOscillator(), amp = ctx.createGain(), t = start+offset;
+        osc.type = "triangle";
+        osc.frequency.value = hz;
+        osc.connect(amp).connect(bus);
+        amp.gain.setValueAtTime(0,t);
+        amp.gain.linearRampToValueAtTime(.065,t+.018);
+        amp.gain.exponentialRampToValueAtTime(.033,t+.24);
+        amp.gain.setValueAtTime(.033,t+duration-.045);
+        amp.gain.linearRampToValueAtTime(0,t+duration);
+        osc.start(t);
+        osc.stop(t+duration);
+      }
+      play.textContent = "Stop";
+      function advance(i) {
+        if (i === score.frames.length) { stop(); return; }
+        highlight(i);
+        const next = score.frames[i+1]?.[0] ?? score.seconds;
+        timer = setTimeout(() => advance(i+1),1000*(start+next-ctx.currentTime));
+      }
+      advance(0);
+    } catch {
+      stop();
+      get("[role=alert]").textContent = "Audio is unavailable in this browser.";
+    }
+  };
+  function choose(next,remember=true) {
+    stop();
+    if (remember) history = [...history.slice(-39),state];
+    state = next;
+    show();
+    const modelContent = {study:book().title, path:item().score.frames.map(f=>f[3]), info:item().info};
+    window.openai?.setWidgetState?.({modelContent, privateContent:state})?.catch(()=>{});
+  }
+  function show() {
+    preview = [];
+    modes.replaceChildren();
+    books.forEach((b,i) => button(modes,b.title,() => choose(initial(i)),state.book===i));
+    undo.disabled = !history.length;
+    const route = item();
+    info.textContent = route.info;
+    strip.replaceChildren();
+    for (const [i,[,k,,label,notes]] of route.score.frames.entries()) {
+      const span = document.createElement("span");
+      if (route.lines.length > 1) {
+        const dot = document.createElement("i");
+        dot.className = "tn-swatch";
+        dot.style.backgroundColor = color(k);
+        dot.style.borderRadius = k===1 ? "50%" : "0";
+        span.append(dot);
+      }
+      span.append(label + (route.lines.length===1 && i+1<route.score.frames.length ? " →" : ""));
+      span.dataset.tooltip = (i+1) + " · " + notes;
+      strip.append(span);
+    }
+    choices.replaceChildren();
+    extra.replaceChildren();
+    const go = index => choose({...state,index});
+    get("[data-slide]").hidden = !route.slider;
+    if (route.slider) {
+      slider.max = book().items.length-1;
+      slider.value = state.index;
+      slider.setAttribute("aria-valuetext",route.slider);
+      caption.textContent = route.slider;
+    } else if (route.buttons) {
+      for (const [label,to] of route.buttons) button(choices,label,()=>go(to));
+    } else if (route.edits) {
+      route.edits.forEach(([label,to,face]) => {
+        if (state.pin && !book().items[to].pin) return;
+        const b = button(choices,label,()=>go(to));
+        b.onpointerenter = b.onfocus = () => { preview=face; draw(); };
+        b.onpointerleave = b.onblur = () => { preview=[]; draw(); };
+      });
+      if (route.jump) {
+        button(extra,"Pin G7/D",()=>choose({...state,pin:!state.pin}),state.pin).disabled = !route.pin;
+        button(extra,route.jump[0],()=>go(route.jump[1])).disabled = state.pin;
+      }
+    } else {
+      book().items.forEach((it,i)=>button(choices,it.info,()=>go(i),state.index===i));
+    }
+    highlight(-1);
+  }
+  function restore(saved) {
+    if (!valid(saved?.privateContent)) return;
+    const {book,index,pin} = saved.privateContent;
+    if (state.book===book && state.index===index && state.pin===pin) return;
+    stop();
+    history = [];
+    state = saved.privateContent;
+    show();
+  }
+  undo.onclick = () => { if (history.length) choose(history.pop(),false); };
+  slider.oninput = () => choose({...state,index:slider.valueAsNumber});
+  window.addEventListener("openai:set_globals",e => restore(e.detail?.globals?.widgetState));
+  if (valid(window.openai?.widgetState?.privateContent)) state = window.openai.widgetState.privateContent;
+  show();
+  new ResizeObserver(draw).observe(root);
+  window.addEventListener("pagehide",stop);
+})();
+</script>

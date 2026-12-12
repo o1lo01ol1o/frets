@@ -1,0 +1,78 @@
+name: HarmonicAnalyzer
+options:
+  bundleIdPrefix: com.arity
+  xcodeVersion: "15.4"
+  deploymentTarget:
+    iOS: "16.0"
+
+schemes:
+  HarmonicAnalyzer:
+    build:
+      targets:
+        HarmonicAnalyzer: all
+        HarmonicAnalyzerTests: [test]
+    test:
+      gatherCoverageData: false
+      targets:
+        - name: HarmonicAnalyzerTests
+
+targets:
+  HarmonicAnalyzer:
+    type: application
+    platform: iOS
+    sources:
+      - path: HarmonicAnalyzer
+    settings:
+      base:
+        SWIFT_VERSION: "5.9"
+        PRODUCT_BUNDLE_IDENTIFIER: com.arity.harmonic-analyzer
+        INFOPLIST_FILE: HarmonicAnalyzer/Info.plist
+        LIBRARY_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/lib"
+        HEADER_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/lib"
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/include"
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/include/rts"
+        SWIFT_INCLUDE_PATHS:
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/lib"
+        OTHER_LDFLAGS:
+          - "-lfretboard_ios"
+          - "-lHSrts"
+          - "-lopenblas"
+          - "-lgmp"
+          - "-lffi"
+          - "-liconv"
+          - "-lc++"
+
+  HarmonicAnalyzerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HarmonicAnalyzerTests
+    resources:
+      - path: HarmonicAnalyzer/Resources/ammann-beekner-geometry.json
+    dependencies:
+      - target: HarmonicAnalyzer
+    settings:
+      base:
+        SWIFT_VERSION: "5.9"
+        PRODUCT_BUNDLE_IDENTIFIER: com.arity.harmonic-analyzer.tests
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/HarmonicAnalyzer.app/HarmonicAnalyzer"
+        LIBRARY_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/lib"
+        HEADER_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/lib"
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/include"
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/include/rts"
+        SWIFT_INCLUDE_PATHS:
+          - "$(PROJECT_DIR)/HarmonicAnalyzer/lib"
+        OTHER_LDFLAGS:
+          - "-lfretboard_ios"
+          - "-lHSrts"
+          - "-lopenblas"
+          - "-lgmp"
+          - "-lffi"
+          - "-liconv"
+          - "-lc++"

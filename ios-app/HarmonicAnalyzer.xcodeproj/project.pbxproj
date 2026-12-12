@@ -1,0 +1,519 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 54;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1155FF6A12CD0B8136D056EB /* FFIBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0226E8B3AB2FDBBC46C34FD9 /* FFIBridgeTests.swift */; };
+		84633CA36B82F93E8828FBAA /* HarmonicModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A21586285D5F3D3B7F637DE /* HarmonicModels.swift */; };
+		8859B2FC1291C78293546775 /* ammann-beekner-geometry.json in Resources */ = {isa = PBXBuildFile; fileRef = 7C9F32B96C27FB9C56F81654 /* ammann-beekner-geometry.json */; };
+		8F97832E8489FE902D5534A1 /* README.md in Resources */ = {isa = PBXBuildFile; fileRef = 157C05F863BC101D59F15CD6 /* README.md */; };
+		94FB975977D766FBE830024F /* HarmonicBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBD579A6B3DFBCB3000B30A /* HarmonicBridge.swift */; };
+		9D807E7EC10CEA63A14E3316 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69B3F03D51FEAB9286088279 /* ContentView.swift */; };
+		B0E78CB7FC412AFD65B64665 /* HarmonicAnalyzerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CDC2D3DB29399A5891CDEED /* HarmonicAnalyzerApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		2D21A98D44B7ADCEA39034B2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 195181CD09DC75B588F734CC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4A56DFB13FB1804A36BF54AD;
+			remoteInfo = HarmonicAnalyzer;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0226E8B3AB2FDBBC46C34FD9 /* FFIBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FFIBridgeTests.swift; sourceTree = "<group>"; };
+		0A21586285D5F3D3B7F637DE /* HarmonicModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarmonicModels.swift; sourceTree = "<group>"; };
+		100BC7916DEDDE7A8CC7B688 /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
+		10446A44A1BE7A3FB04A54AF /* HarmonicAnalyzer.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HarmonicAnalyzer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		157C05F863BC101D59F15CD6 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		1CDC2D3DB29399A5891CDEED /* HarmonicAnalyzerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarmonicAnalyzerApp.swift; sourceTree = "<group>"; };
+		2A03CF1877AB4E8AC4D1FA37 /* harmonic_bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = harmonic_bridge.h; sourceTree = "<group>"; };
+		434D74597714B23EF87F576F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		69B3F03D51FEAB9286088279 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		7C9F32B96C27FB9C56F81654 /* ammann-beekner-geometry.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "ammann-beekner-geometry.json"; sourceTree = "<group>"; };
+		DCBD579A6B3DFBCB3000B30A /* HarmonicBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarmonicBridge.swift; sourceTree = "<group>"; };
+		E502BB32A6F13D34EE7E843B /* HarmonicAnalyzerTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HarmonicAnalyzerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		378C5831664471538140D53A /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				10446A44A1BE7A3FB04A54AF /* HarmonicAnalyzer.app */,
+				E502BB32A6F13D34EE7E843B /* HarmonicAnalyzerTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		6ECFD75670675F8CC26A50E7 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				7C9F32B96C27FB9C56F81654 /* ammann-beekner-geometry.json */,
+				157C05F863BC101D59F15CD6 /* README.md */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		798552BC71B6109E53F5EEFD /* HarmonicAnalyzer */ = {
+			isa = PBXGroup;
+			children = (
+				69B3F03D51FEAB9286088279 /* ContentView.swift */,
+				1CDC2D3DB29399A5891CDEED /* HarmonicAnalyzerApp.swift */,
+				DCBD579A6B3DFBCB3000B30A /* HarmonicBridge.swift */,
+				0A21586285D5F3D3B7F637DE /* HarmonicModels.swift */,
+				434D74597714B23EF87F576F /* Info.plist */,
+				9BA1E005EB43AB63CA20EC69 /* lib */,
+				6ECFD75670675F8CC26A50E7 /* Resources */,
+			);
+			path = HarmonicAnalyzer;
+			sourceTree = "<group>";
+		};
+		89B5196350BAE15538AE9E12 /* HarmonicAnalyzerTests */ = {
+			isa = PBXGroup;
+			children = (
+				0226E8B3AB2FDBBC46C34FD9 /* FFIBridgeTests.swift */,
+			);
+			path = HarmonicAnalyzerTests;
+			sourceTree = "<group>";
+		};
+		8D8B8F91FF16C118FD84E682 = {
+			isa = PBXGroup;
+			children = (
+				798552BC71B6109E53F5EEFD /* HarmonicAnalyzer */,
+				89B5196350BAE15538AE9E12 /* HarmonicAnalyzerTests */,
+				378C5831664471538140D53A /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9BA1E005EB43AB63CA20EC69 /* lib */ = {
+			isa = PBXGroup;
+			children = (
+				2A03CF1877AB4E8AC4D1FA37 /* harmonic_bridge.h */,
+				100BC7916DEDDE7A8CC7B688 /* module.modulemap */,
+			);
+			path = lib;
+			sourceTree = "<group>";
+		};
+		"TEMP_AF908487-080E-4523-936A-5EF4550791CC" /* include */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = include;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4A56DFB13FB1804A36BF54AD /* HarmonicAnalyzer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1106609ABEE6CC212B63FD48 /* Build configuration list for PBXNativeTarget "HarmonicAnalyzer" */;
+			buildPhases = (
+				E770A77274EA091EA914B419 /* Sources */,
+				F23A87A7FFBAA2AE482ECC16 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HarmonicAnalyzer;
+			productName = HarmonicAnalyzer;
+			productReference = 10446A44A1BE7A3FB04A54AF /* HarmonicAnalyzer.app */;
+			productType = "com.apple.product-type.application";
+		};
+		4C6F49D89328E2A8AB0F0FFA /* HarmonicAnalyzerTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 85E6EEC01312DE9BA13E3433 /* Build configuration list for PBXNativeTarget "HarmonicAnalyzerTests" */;
+			buildPhases = (
+				894A340E932B970ACD88BD43 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5CC1F745E4D2F584FDF22471 /* PBXTargetDependency */,
+			);
+			name = HarmonicAnalyzerTests;
+			productName = HarmonicAnalyzerTests;
+			productReference = E502BB32A6F13D34EE7E843B /* HarmonicAnalyzerTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		195181CD09DC75B588F734CC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1540;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 8CC96F2821F8DF8ED2350AC0 /* Build configuration list for PBXProject "HarmonicAnalyzer" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 8D8B8F91FF16C118FD84E682;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4A56DFB13FB1804A36BF54AD /* HarmonicAnalyzer */,
+				4C6F49D89328E2A8AB0F0FFA /* HarmonicAnalyzerTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F23A87A7FFBAA2AE482ECC16 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8F97832E8489FE902D5534A1 /* README.md in Resources */,
+				8859B2FC1291C78293546775 /* ammann-beekner-geometry.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		894A340E932B970ACD88BD43 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1155FF6A12CD0B8136D056EB /* FFIBridgeTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E770A77274EA091EA914B419 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9D807E7EC10CEA63A14E3316 /* ContentView.swift in Sources */,
+				B0E78CB7FC412AFD65B64665 /* HarmonicAnalyzerApp.swift in Sources */,
+				94FB975977D766FBE830024F /* HarmonicBridge.swift in Sources */,
+				84633CA36B82F93E8828FBAA /* HarmonicModels.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5CC1F745E4D2F584FDF22471 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4A56DFB13FB1804A36BF54AD /* HarmonicAnalyzer */;
+			targetProxy = 2D21A98D44B7ADCEA39034B2 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0945C42BA7C965B10FA9AF5E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include/rts",
+				);
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				OTHER_LDFLAGS = (
+					"-lfretboard_ios",
+					"-lHSrts",
+					"-lopenblas",
+					"-lgmp",
+					"-lffi",
+					"-liconv",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.arity.harmonic-analyzer.tests";
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HarmonicAnalyzer.app/HarmonicAnalyzer";
+			};
+			name = Release;
+		};
+		1765725298CF62779247B6F7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				HEADER_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include/rts",
+				);
+				INFOPLIST_FILE = HarmonicAnalyzer/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				OTHER_LDFLAGS = (
+					"-lfretboard_ios",
+					"-lHSrts",
+					"-lopenblas",
+					"-lgmp",
+					"-lffi",
+					"-liconv",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.arity.harmonic-analyzer";
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		2A582BC7E6349E5C585DB694 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		EF034624BDA08902D796B7D5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				HEADER_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include/rts",
+				);
+				INFOPLIST_FILE = HarmonicAnalyzer/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				OTHER_LDFLAGS = (
+					"-lfretboard_ios",
+					"-lHSrts",
+					"-lopenblas",
+					"-lgmp",
+					"-lffi",
+					"-liconv",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.arity.harmonic-analyzer";
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F797CB5F6E283D99272BB33D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		F7EFC30C33DD0052DACE6D80 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include",
+					"$(PROJECT_DIR)/HarmonicAnalyzer/include/rts",
+				);
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				OTHER_LDFLAGS = (
+					"-lfretboard_ios",
+					"-lHSrts",
+					"-lopenblas",
+					"-lgmp",
+					"-lffi",
+					"-liconv",
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.arity.harmonic-analyzer.tests";
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = (
+					"$(PROJECT_DIR)/HarmonicAnalyzer/lib",
+				);
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HarmonicAnalyzer.app/HarmonicAnalyzer";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1106609ABEE6CC212B63FD48 /* Build configuration list for PBXNativeTarget "HarmonicAnalyzer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1765725298CF62779247B6F7 /* Debug */,
+				EF034624BDA08902D796B7D5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		85E6EEC01312DE9BA13E3433 /* Build configuration list for PBXNativeTarget "HarmonicAnalyzerTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F7EFC30C33DD0052DACE6D80 /* Debug */,
+				0945C42BA7C965B10FA9AF5E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8CC96F2821F8DF8ED2350AC0 /* Build configuration list for PBXProject "HarmonicAnalyzer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2A582BC7E6349E5C585DB694 /* Debug */,
+				F797CB5F6E283D99272BB33D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 195181CD09DC75B588F734CC /* Project object */;
+}

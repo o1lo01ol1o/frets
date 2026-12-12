@@ -1,0 +1,9 @@
+module CHarmonicBridge {
+  header "harmonic_bridge.h"
+  link "fretboard_ios"
+  link "HSrts"
+  link "openblas"
+  link "gmp"
+  link "ffi"
+  export *
+}

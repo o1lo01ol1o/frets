@@ -8,6 +8,8 @@ export type OverlayMarker = {
   color?: string;
   outlineColor?: string;
   strokeWidth?: number;
+  offsetIndex?: number;
+  offsetTotal?: number;
 };
 
 export type FretboardOverlaySet = {
@@ -22,6 +24,7 @@ export type FretboardOverlaySet = {
     octave?: number | null;
     noteName?: string;
     label?: string | null;
+    color?: string | null;
   }>;
   color?: string;
   label?: string;
@@ -32,6 +35,9 @@ export type FretboardOverlaySet = {
   useOutline?: boolean;
   outlineColor?: string;
   strokeWidth?: number;
+  categorical?: boolean;
+  degreeLabels?: string[];
+  pitchClassColorMap?: Record<number, string>;
 };
 
 type BackendFretboardOccurrence = {
@@ -71,6 +77,21 @@ export const DEFAULT_CHORD_COLOR = "#ef4444";
 export const DEFAULT_SCALE_DIFF_OUTLINE_COLOR = "#FDE725";
 export const DEFAULT_SCALE_DIFF_STROKE_WIDTH = 3;
 
+const CATEGORICAL_COLORS: readonly string[] = [
+  "#e6194b",
+  "#3cb44b",
+  "#ffe119",
+  "#0082c8",
+  "#f58231",
+  "#911eb4",
+  "#46f0f0",
+  "#f032e6",
+  "#d2f53c",
+  "#fabebe",
+  "#008080",
+  "#aa6e28"
+] as const;
+
 const VIRIDIS_COLORS: readonly string[] = [
   "#440154",
   "#482878",
@@ -82,6 +103,21 @@ const VIRIDIS_COLORS: readonly string[] = [
   "#6CCE59",
   "#B4DD2C",
   "#FDE725"
+] as const;
+
+const ENHARMONIC_LABELS: readonly string[][] = [
+  ["C", "B#"],
+  ["Db", "Cs"],
+  ["D"],
+  ["Eb", "Ds"],
+  ["E", "Fb"],
+  ["F", "E#"],
+  ["Gb", "Fs"],
+  ["G"],
+  ["Ab", "Gs"],
+  ["A"],
+  ["Bb", "As"],
+  ["B", "Cb"]
 ] as const;
 
 const normalisePitchClass = (value: number): number => ((value % 12) + 12) % 12;
@@ -127,6 +163,7 @@ export const buildMarkersForPositions = (
     pitchClass: string;
     noteName?: string;
     label?: string | null;
+    color?: string | null;
   }>,
   group: string,
   color?: string
@@ -148,12 +185,14 @@ export const buildMarkersForPositions = (
       (position.finger && position.finger.length > 0 ? position.finger : undefined) ??
       position.pitchClass ??
       undefined;
+    const markerColor =
+      (position.color && position.color.length > 0 ? position.color : undefined) ?? color;
     return {
       string: stringNumber,
       fret,
       label,
       group,
-      color
+      color: markerColor
     };
   });
 };
@@ -198,7 +237,11 @@ const loadFretboard = async (): Promise<FretboardConstructor | null> => {
   }
 };
 
-const renderFretboardDots = (instance: FretboardInstance, markers: OverlayMarker[]) => {
+const renderFretboardDots = (
+  instance: FretboardInstance,
+  markers: OverlayMarker[],
+  container: HTMLDivElement | null
+) => {
   instance.setDots(markers).render();
   instance.style({
     filter: () => true,
@@ -235,6 +278,43 @@ const renderFretboardDots = (instance: FretboardInstance, markers: OverlayMarker
       }
     }
     instance.style(params);
+  });
+
+  spaceOverlappingDots(container, markers);
+};
+
+const spaceOverlappingDots = (
+  container: HTMLDivElement | null,
+  markers: OverlayMarker[]
+) => {
+  if (!container || markers.length === 0) {
+    return;
+  }
+  const dotElements = Array.from(container.querySelectorAll<SVGGElement>("g.dot"));
+  if (dotElements.length === 0) {
+    return;
+  }
+
+  dotElements.forEach((element, index) => {
+    const marker = markers[index];
+    if (!marker) {
+      return;
+    }
+    const original =
+      element.getAttribute("data-original-transform") ?? element.getAttribute("transform") ?? "";
+    element.setAttribute("data-original-transform", original);
+    element.setAttribute("transform", original);
+
+    const total = marker.offsetTotal ?? 1;
+    if (total <= 1) {
+      return;
+    }
+    const offsetIndex = marker.offsetIndex ?? 0;
+    const center = (total - 1) / 2;
+    const stepPixels = 12;
+    const offsetPixels = (offsetIndex - center) * stepPixels;
+    const translate = ` translate(${offsetPixels},0)`;
+    element.setAttribute("transform", `${original}${translate}`);
   });
 };
 
@@ -295,6 +375,9 @@ const useOverlaySignature = (overlays: FretboardOverlaySet[]) =>
           useOutline: overlay.useOutline ?? false,
           outlineColor: overlay.outlineColor ?? null,
           strokeWidth: overlay.strokeWidth ?? null,
+          categorical: overlay.categorical ?? false,
+          degreeLabels: overlay.degreeLabels ?? null,
+          pitchClassColorMap: overlay.pitchClassColorMap ?? null,
           notesLength: overlay.notes?.length ?? 0,
           positionsLength: overlay.positions?.length ?? 0
         }))
@@ -302,11 +385,19 @@ const useOverlaySignature = (overlays: FretboardOverlaySet[]) =>
     [overlays]
   );
 
-const createColorMap = (values: number[]): Map<number, string> => {
-  const unique = Array.from(new Set(values.map((value) => ((value % 12) + 12) % 12)));
+const formatPitchClassLabel = (pitchClass: number): string => {
+  const entries = ENHARMONIC_LABELS[normalisePitchClass(pitchClass)] ?? [];
+  return entries.length > 0 ? entries.join(",") : String(pitchClass);
+};
+
+const createColorMap = (
+  values: number[],
+  palette: readonly string[]
+): Map<number, string> => {
+  const unique = Array.from(new Set(values.map((value) => normalisePitchClass(value))));
   const map = new Map<number, string>();
   unique.forEach((pitchClass, idx) => {
-    map.set(pitchClass, VIRIDIS_COLORS[idx % VIRIDIS_COLORS.length]!);
+    map.set(pitchClass, palette[idx % palette.length]!);
   });
   return map;
 };
@@ -318,17 +409,23 @@ const extractMarkersFromOccurrences = (
   stringCount: number
 ): OverlayMarker[] => {
   const overlayMap = new Map(overlays.map((overlay) => [overlay.id, overlay]));
-  const colorMapCache = new Map<string, Map<number, string>>();
+  const categoricalColorMapCache = new Map<string, Map<number, string>>();
+  const scaleColorMapCache = new Map<string, Map<number, string>>();
+  const markersByKey = new Map<string, OverlayMarker[]>();
 
-  return noteSets.flatMap((noteSet) => {
+  const getKey = (stringNumber: number, fret: number) => `${stringNumber}-${fret}`;
+
+  noteSets.forEach((noteSet) => {
     const overlayInfo = overlayMap.get(noteSet.id);
-    const groupId = overlayInfo?.id ?? noteSet.id;
     const baseColor = overlayInfo?.color;
-    const useViridis = Boolean(overlayInfo?.scaleMode || overlayInfo?.scaleRoot);
+    const useCategorical = overlayInfo?.categorical === true;
+    const isScaleOverlay = Boolean(overlayInfo?.scaleMode || overlayInfo?.scaleRoot);
     const useOutline = overlayInfo?.useOutline ?? false;
+    const applyScalePalette = isScaleOverlay && !useCategorical && !useOutline;
     const outlineColor = overlayInfo?.outlineColor ?? baseColor ?? DEFAULT_SCALE_DIFF_OUTLINE_COLOR;
     const strokeWidth = overlayInfo?.strokeWidth ?? DEFAULT_SCALE_DIFF_STROKE_WIDTH;
     const chordInfo = chordNames[noteSet.id];
+    const customColorMap = overlayInfo?.pitchClassColorMap ?? null;
     const chordNameCandidate =
       chordInfo?.name && chordInfo.name.trim().length > 0
         ? chordInfo.name
@@ -339,45 +436,105 @@ const extractMarkersFromOccurrences = (
       noteSet.label ??
       undefined;
 
-    let colorMap: Map<number, string> | null = null;
-    if (useViridis) {
-      const cacheKey = JSON.stringify(noteSet.pitchClasses ?? overlayInfo?.pitchClassNumbers ?? []);
-      if (colorMapCache.has(cacheKey)) {
-        colorMap = colorMapCache.get(cacheKey)!;
+    let categoricalMap: Map<number, string> | null = null;
+    let scaleMap: Map<number, string> | null = null;
+    if (useCategorical) {
+      const sourceValues =
+        noteSet.pitchClasses && noteSet.pitchClasses.length > 0
+          ? noteSet.pitchClasses
+          : overlayInfo?.pitchClassNumbers ?? [];
+      const cacheKey = JSON.stringify(sourceValues);
+      if (categoricalColorMapCache.has(cacheKey)) {
+        categoricalMap = categoricalColorMapCache.get(cacheKey)!;
       } else {
-        const sourceValues =
-          noteSet.pitchClasses && noteSet.pitchClasses.length > 0
-            ? noteSet.pitchClasses
-            : overlayInfo?.pitchClassNumbers ?? [];
-        colorMap = createColorMap(sourceValues);
-        colorMapCache.set(cacheKey, colorMap);
+        categoricalMap = createColorMap(sourceValues, CATEGORICAL_COLORS);
+        categoricalColorMapCache.set(cacheKey, categoricalMap);
+      }
+    } else if (applyScalePalette) {
+      const sourceValues =
+        noteSet.pitchClasses && noteSet.pitchClasses.length > 0
+          ? noteSet.pitchClasses
+          : overlayInfo?.pitchClassNumbers ?? [];
+      const cacheKey = JSON.stringify(sourceValues);
+      if (scaleColorMapCache.has(cacheKey)) {
+        scaleMap = scaleColorMapCache.get(cacheKey)!;
+      } else {
+        scaleMap = createColorMap(sourceValues, VIRIDIS_COLORS);
+        scaleColorMapCache.set(cacheKey, scaleMap);
       }
     }
 
-    return noteSet.occurrences.map((occurrence) => {
+    noteSet.occurrences.forEach((occurrence) => {
       const stringNumber = mapBackendStringToFretboard(occurrence.string, stringCount);
+      const fret = occurrence.fret ?? 0;
+      const key = getKey(stringNumber, fret);
       const pitchClassNumber = normalisePitchClass(occurrence.pitchClass ?? 0);
-      const fillColor = useOutline
-        ? "transparent"
-        : useViridis
-        ? colorMap?.get(pitchClassNumber) ?? baseColor
-        : baseColor;
-      const markerGroup = useViridis && !useOutline ? `${groupId}-${pitchClassNumber}` : groupId;
-      const markerLabel =
-        useViridis && (occurrence.noteName || occurrence.pitchClassName)
-          ? occurrence.noteName ?? occurrence.pitchClassName
-          : overlayLabel ?? occurrence.noteName ?? occurrence.pitchClassName;
-
-      return {
+      const existingGroup = markersByKey.get(key) ?? [];
+      const offsetIndex = existingGroup.length;
+      const baseMarker: OverlayMarker = {
         string: stringNumber,
-        fret: occurrence.fret ?? 0,
-        label: markerLabel,
-        group: markerGroup,
-        color: fillColor ?? "#0ea5e9",
-        outlineColor: useOutline ? outlineColor : undefined,
-        strokeWidth: useOutline ? strokeWidth : undefined
-      } satisfies OverlayMarker;
+        fret,
+        group: overlayInfo?.id ?? noteSet.id,
+        offsetIndex
+      };
+
+      const noteLabel = formatPitchClassLabel(pitchClassNumber);
+      let labelText = noteLabel;
+
+      if (overlayInfo?.degreeLabels && overlayInfo.pitchClassNumbers?.length) {
+        const idx = overlayInfo.pitchClassNumbers.findIndex(
+          (pc) => normalisePitchClass(pc) === pitchClassNumber
+        );
+        if (idx >= 0) {
+          const degreeLabel = overlayInfo.degreeLabels[idx];
+          if (degreeLabel && degreeLabel.length > 0) {
+            labelText = `${degreeLabel}\n${noteLabel}`;
+          }
+        }
+      }
+
+      if (useCategorical) {
+        const chromaticColor =
+          categoricalMap?.get(pitchClassNumber) ?? baseColor ?? "#0ea5e9";
+        baseMarker.color = chromaticColor;
+        baseMarker.group = `${overlayInfo?.id ?? noteSet.id}-${pitchClassNumber}`;
+      } else if (applyScalePalette) {
+        const scaleColor =
+          scaleMap?.get(pitchClassNumber) ?? baseColor ?? "#0ea5e9";
+        baseMarker.color = scaleColor;
+        baseMarker.group = `${overlayInfo?.id ?? noteSet.id}-${pitchClassNumber}`;
+      } else if (customColorMap && customColorMap[pitchClassNumber] !== undefined) {
+        baseMarker.color = customColorMap[pitchClassNumber] ?? baseColor ?? "#0ea5e9";
+        baseMarker.group = `${overlayInfo?.id ?? noteSet.id}-${pitchClassNumber}`;
+      } else if (baseColor) {
+        baseMarker.color = baseColor;
+      }
+
+      if (useOutline) {
+        baseMarker.outlineColor = outlineColor;
+        baseMarker.strokeWidth = strokeWidth;
+      }
+
+      if (!labelText && (overlayLabel || occurrence.noteName || occurrence.pitchClassName)) {
+        labelText =
+          overlayLabel ??
+          occurrence.noteName ??
+          occurrence.pitchClassName ??
+          noteLabel;
+      }
+
+      baseMarker.label = labelText;
+      existingGroup.push({ ...baseMarker });
+      markersByKey.set(key, existingGroup);
     });
+  });
+
+  return Array.from(markersByKey.values()).flatMap((groupMarkers) => {
+    const total = groupMarkers.length;
+    return groupMarkers.map((marker) => ({
+      ...marker,
+      offsetTotal: total
+    }));
   });
 };
 
@@ -610,7 +767,7 @@ const FretboardOverlayDiagram = ({ tuning, overlays, serverUrl }: FretboardOverl
           dotFill: "#ffffff"
         });
         fretboardInstanceRef.current = instance;
-        renderFretboardDots(instance, combinedMarkersRef.current);
+        renderFretboardDots(instance, combinedMarkersRef.current, containerRef.current);
       } catch (error) {
         console.error("Failed to initialise fretboard diagram", error);
       }
@@ -632,7 +789,7 @@ const FretboardOverlayDiagram = ({ tuning, overlays, serverUrl }: FretboardOverl
     if (!instance) {
       return;
     }
-    renderFretboardDots(instance, combinedMarkers);
+    renderFretboardDots(instance, combinedMarkers, containerRef.current);
   }, [combinedMarkers]);
 
   return (

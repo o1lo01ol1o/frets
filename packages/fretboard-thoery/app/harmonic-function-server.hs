@@ -9,91 +9,29 @@
 
 module Main (main) where
 
-import Chord (transposeChromatic)
 import Chord.Names (ChordName (..), chordNameFromPitchClasses)
+import Control.Applicative ((<|>))
 import Control.DeepSeq (force)
 import Control.Exception (SomeException, displayException, evaluate, try)
-import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson
   ( FromJSON (parseJSON),
     ToJSON (toJSON),
-    Value (Number, String, Object),
+    Value (Number, Object, String),
     object,
     withObject,
+    (.!=),
     (.:),
     (.:?),
-    (.!=),
     (.=),
   )
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit, isSpace)
 import Data.Foldable (toList)
-import Data.List (maximumBy, sortOn)
-import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map
-import Data.Mod (Mod, unMod)
-import Data.Maybe (fromMaybe)
-import qualified Data.Set as Set
-import Data.Set (Set)
-import Data.Scientific (floatingOrInteger)
-import Data.Text (Text)
-import qualified Data.Text as T
-import Data.Ord (comparing)
-import Finger (Finger)
-import GHC.Generics (Generic)
-import Fretboard
-  ( Fretboard (..),
-    Fretting (..),
-    chromaticsFromFretting,
-    frettingDistance,
-    occurrencesForPitchClasses,
-    optimizeFrettings,
-    FretboardNoteOccurrence (..),
-    scoreDifficulty,
-  )
-import Modulation
-  ( Chromatic (..),
-    Degree,
-    HeptatonicScale (HeptatonicScale),
-    LocalInterpretation (toLocalInterpretation),
-    cAeolian,
-    cDorian,
-    cIonian,
-    cLocrian,
-    cLydian,
-    cMixolydian,
-    cPhrygian,
-    transposeScale,
-    transposition,
-  )
-import Network.Wai.Handler.Warp (defaultSettings, runSettings, setPort)
-import Network.Wai.Middleware.Cors
-  ( cors,
-    corsRequestHeaders,
-    simpleCorsResourcePolicy
-  )
-import Servant
-  ( Handler,
-    (:<|>) (..),
-    Get,
-    JSON,
-    Post,
-    Proxy (..),
-    ReqBody,
-    Server,
-    ServerError (..),
-    err400,
-    err500,
-    serve,
-    throwError,
-    type (:>),
-  )
-import System.Environment (lookupEnv)
-import Text.Read (readMaybe)
-
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import Data.HarmonicAnalysis
   ( AnalysisPreset (..),
     analyzeAnnotated,
@@ -113,10 +51,43 @@ import Data.HarmonicAnalysis.Types
     HarmonicStep (..),
     Mode (..),
     RMPoint (..),
+    modePitchClasses,
+    modeScaleWithRoot,
   )
+import Data.List (foldl', maximumBy, sortOn, zipWith3)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import Data.MusicXML.Catalog
+  ( CatalogEntry (..),
+    CatalogSearchParams (..),
+    MusicCatalog,
+    catalogSize,
+    loadCatalog,
+    lookupPiece,
+    searchCatalog,
+  )
+import Data.MusicXML.Parse
+  ( MusicXmlError (..),
+    ParsedMusicXml (..),
+    VoiceData (..),
+    VoiceNote (..),
+    VoiceSummary (..),
+    noteEnd,
+    parseMusicXml,
+    sliceVoiceNotes,
+  )
+import Data.MusicXML.Viridis (viridisColor)
+import Data.Mod (Mod, unMod)
+import Data.Ord (comparing)
+import Data.Scientific (floatingOrInteger)
+import Data.Set (Set)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as T
 import Data.Tonnetz.AmmannBeekner
-  ( TonnetzComputation (..),
-    PolygonSummary (..),
+  ( PolygonSummary (..),
+    TonnetzComputation (..),
     VertexNote (..),
     computeTiling,
   )
@@ -137,6 +108,64 @@ import Data.Tonnetz.Structures
     structureFromText,
     structureToText,
   )
+import Finger (Finger)
+import Fretboard
+  ( Fretboard (..),
+    FretboardNoteOccurrence (..),
+    Fretting (..),
+    KnownGuitarTunings (Standard),
+    chromaticsFromFretting,
+    frettingDistance,
+    knownTuning,
+    occurrencesForPitchClasses,
+    optimizeFrettingPaths,
+    scoreDifficulty,
+  )
+import Fretboard.AutomaticTuning
+  ( TuningWeightConfig (..),
+    defaultTuningWeightConfig,
+    findOptimalTuningAndFrettings,
+  )
+import GHC.Generics (Generic)
+import Modulation
+  ( Chromatic (..),
+    Degree,
+    HeptatonicScale (HeptatonicScale),
+    LocalInterpretation (toLocalInterpretation),
+    cAeolian,
+    cDorian,
+    cIonian,
+    cLocrian,
+    cLydian,
+    cMixolydian,
+    cPhrygian,
+    transposeChromatic,
+    transposition,
+  )
+import Network.Wai.Handler.Warp (defaultSettings, runSettings, setPort)
+import Network.Wai.Middleware.Cors
+  ( cors,
+    corsRequestHeaders,
+    simpleCorsResourcePolicy,
+  )
+import Servant
+  ( Get,
+    Handler,
+    JSON,
+    Post,
+    Proxy (..),
+    ReqBody,
+    Server,
+    ServerError (..),
+    err400,
+    err500,
+    serve,
+    throwError,
+    (:<|>) (..),
+    type (:>),
+  )
+import System.Environment (lookupEnv)
+import Text.Read (readMaybe)
 
 --------------------------------------------------------------------------------
 -- Main / server wiring
@@ -150,7 +179,30 @@ main = do
       (fail . ("Failed to load Ammann–Beekner geometry: " <>))
       pure
       geometryResult
-  let context = ServerContext {scGeometry = geometryFaces}
+  catalogPathEnv <- lookupEnv "MUSIC21_CATALOG_PATH"
+  let catalogPath = fromMaybe defaultCatalogPath catalogPathEnv
+  catalogResult <- loadCatalog catalogPath
+  catalog <-
+    case catalogResult of
+      Left err -> do
+        putStrLn $
+          "Warning: failed to load music21 catalog from "
+            <> catalogPath
+            <> ": "
+            <> err
+        pure Nothing
+      Right cat -> do
+        putStrLn $
+          "Loaded music21 catalog with "
+            <> show (catalogSize cat)
+            <> " pieces from "
+            <> catalogPath
+        pure (Just cat)
+  let context =
+        ServerContext
+          { scGeometry = geometryFaces,
+            scCatalog = catalog
+          }
   putStrLn $ "Starting harmonic-function server on port " <> show port
   runSettings (setPort port defaultSettings) $
     corsMiddleware (serve harmonicAPI (server context))
@@ -165,9 +217,11 @@ main = do
       simpleCorsResourcePolicy
         { corsRequestHeaders = "Content-Type" : corsRequestHeaders simpleCorsResourcePolicy
         }
+    defaultCatalogPath = "build/music21_corpus_catalog.json"
 
 data ServerContext = ServerContext
-  { scGeometry :: ![TonnetzFace]
+  { scGeometry :: ![TonnetzFace],
+    scCatalog :: !(Maybe MusicCatalog)
   }
 
 type HarmonicAPI =
@@ -188,8 +242,25 @@ type HarmonicAPI =
       :> "chord-names"
       :> ReqBody '[JSON] FretboardChordNamesRequest
       :> Post '[JSON] FretboardChordNamesResponse
+    :<|> "fretboard"
+      :> "optimal-tuning"
+      :> ReqBody '[JSON] OptimalTuningRequest
+      :> Post '[JSON] OptimalTuningResponse
+    :<|> "musicxml"
+      :> MusicXmlAPI
     :<|> "tonnetz"
       :> TonnetzAPI
+
+type MusicXmlAPI =
+  "search"
+    :> ReqBody '[JSON] MusicXmlSearchRequest
+    :> Post '[JSON] MusicXmlSearchResponse
+    :<|> "lookup"
+      :> ReqBody '[JSON] MusicXmlLookupRequest
+      :> Post '[JSON] MusicXmlLookupResponse
+    :<|> "render"
+      :> ReqBody '[JSON] MusicXmlRenderRequest
+      :> Post '[JSON] MusicXmlRenderResponse
 
 type TonnetzAPI =
   "options" :> Get '[JSON] TonnetzOptionsResponse
@@ -211,7 +282,15 @@ server ctx =
     :<|> postScaleNotes
     :<|> postFretboardOccurrences
     :<|> postFretboardChordNames
+    :<|> postOptimalTuning
+    :<|> musicXmlServer ctx
     :<|> tonnetzServer ctx
+
+musicXmlServer :: ServerContext -> Server MusicXmlAPI
+musicXmlServer ctx =
+  postMusicXmlSearch ctx
+    :<|> postMusicXmlLookup ctx
+    :<|> postMusicXmlRender ctx
 
 tonnetzServer :: ServerContext -> Server TonnetzAPI
 tonnetzServer ctx =
@@ -220,10 +299,11 @@ tonnetzServer ctx =
     :<|> postTonnetzRecordingRender
 
 getTonnetzOptions :: Handler TonnetzOptionsResponse
-getTonnetzOptions = pure $
-  TonnetzOptionsResponse
-    { torStructures = fmap buildStructure allStructures
-    }
+getTonnetzOptions =
+  pure $
+    TonnetzOptionsResponse
+      { torStructures = fmap buildStructure allStructures
+      }
   where
     buildStructure structure =
       let label = structureToText structure
@@ -250,7 +330,7 @@ postTonnetzTiling ::
   ServerContext ->
   TonnetzTilingRequest ->
   Handler TonnetzTilingResponse
-postTonnetzTiling ServerContext {..} TonnetzTilingRequest {..} = do
+postTonnetzTiling ServerContext {scGeometry = geometryFaces} TonnetzTilingRequest {..} = do
   structure <-
     maybe
       (badRequest "Unrecognised Tonnetz structure")
@@ -271,7 +351,7 @@ postTonnetzTiling ServerContext {..} TonnetzTilingRequest {..} = do
               pure (toMod7 a, toMod7 b, toMod7 c, toMod7 d)
             _ ->
               badRequest "Interval must contain exactly four integers"
-        let comp = computeTiling degreeValue intervalTuple baseMidi scGeometry
+        let comp = computeTiling degreeValue intervalTuple baseMidi geometryFaces
         pure (tupleToIntList intervalTuple, comp)
       TonnetzStructureTetrads -> do
         intervalTuple <-
@@ -280,7 +360,7 @@ postTonnetzTiling ServerContext {..} TonnetzTilingRequest {..} = do
               pure (toMod7 a, toMod7 b, toMod7 c, toMod7 d)
             _ ->
               badRequest "Interval must contain exactly four integers"
-        let comp = computeTiling degreeValue intervalTuple baseMidi scGeometry
+        let comp = computeTiling degreeValue intervalTuple baseMidi geometryFaces
         pure (tupleToIntList intervalTuple, comp)
       TonnetzStructureGeneralizedChromatic -> do
         triple <-
@@ -440,6 +520,7 @@ data HarmonicStepResponse = HarmonicStepResponse
     hsPitchClassNames :: ![Text],
     hsScalePitchClasses :: ![Int],
     hsScalePitchClassNames :: ![Text],
+    hsScaleDegreeLabels :: ![Text],
     hsScaleDeviationPitchClasses :: ![Int],
     hsScaleDeviationPitchClassNames :: ![Text],
     hsMode :: !Text,
@@ -460,6 +541,7 @@ instance ToJSON HarmonicStepResponse where
         "pitchClassNames" .= hsPitchClassNames,
         "scalePitchClasses" .= hsScalePitchClasses,
         "scalePitchClassNames" .= hsScalePitchClassNames,
+        "scaleDegreeLabels" .= hsScaleDegreeLabels,
         "scaleDeviationPitchClasses" .= hsScaleDeviationPitchClasses,
         "scaleDeviationPitchClassNames" .= hsScaleDeviationPitchClassNames,
         "mode" .= hsMode,
@@ -472,6 +554,12 @@ data TuningNoteSpec
   = TuningNoteSpecText !Text !(Maybe Int)
   | TuningNoteSpecNumber !Int !(Maybe Int)
   deriving (Show, Eq, Ord, Generic)
+
+instance ToJSON TuningNoteSpec where
+  toJSON (TuningNoteSpecText t o) =
+    object ["note" .= t, "octave" .= o]
+  toJSON (TuningNoteSpecNumber n o) =
+    object ["note" .= n, "octave" .= o]
 
 instance FromJSON TuningNoteSpec where
   parseJSON = \case
@@ -510,7 +598,8 @@ instance FromJSON TuningNoteSpec where
 data VoiceLeadingRequest = VoiceLeadingRequest
   { vlTuning :: ![TuningNoteSpec],
     vlProgression :: ![[PitchClassSpec]],
-    vlMaxCandidates :: !(Maybe Int)
+    vlMaxCandidates :: !(Maybe Int),
+    vlMaxPaths :: !(Maybe Int)
   }
   deriving (Show, Generic)
 
@@ -520,18 +609,36 @@ instance FromJSON VoiceLeadingRequest where
       <$> obj .: "tuning"
       <*> obj .: "progression"
       <*> obj .:? "maxCandidates"
+      <*> obj .:? "maxPaths"
 
 data VoiceLeadingResponse = VoiceLeadingResponse
   { vlTotalCost :: !Int,
-    vlSteps :: ![VoiceLeadingStepResponse]
+    vlSteps :: ![VoiceLeadingStepResponse],
+    vlCandidates :: ![VoiceLeadingCandidateResponse]
   }
-  deriving (Show, Generic)
+  deriving (Show, Eq, Generic)
 
 instance ToJSON VoiceLeadingResponse where
   toJSON VoiceLeadingResponse {..} =
     object
       [ "totalCost" .= vlTotalCost,
-        "steps" .= vlSteps
+        "steps" .= vlSteps,
+        "candidates" .= vlCandidates
+      ]
+
+data VoiceLeadingCandidateResponse = VoiceLeadingCandidateResponse
+  { vlcIndex :: !Int,
+    vlcTotalCost :: !Int,
+    vlcSteps :: ![VoiceLeadingStepResponse]
+  }
+  deriving (Show, Eq, Generic)
+
+instance ToJSON VoiceLeadingCandidateResponse where
+  toJSON VoiceLeadingCandidateResponse {..} =
+    object
+      [ "index" .= vlcIndex,
+        "totalCost" .= vlcTotalCost,
+        "steps" .= vlcSteps
       ]
 
 data VoiceLeadingStepResponse = VoiceLeadingStepResponse
@@ -542,7 +649,7 @@ data VoiceLeadingStepResponse = VoiceLeadingStepResponse
     vlsPitchClassNames :: ![Text],
     vlsPositions :: ![StringPositionResponse]
   }
-  deriving (Show, Generic)
+  deriving (Show, Eq, Generic)
 
 instance ToJSON VoiceLeadingStepResponse where
   toJSON VoiceLeadingStepResponse {..} =
@@ -564,7 +671,7 @@ data StringPositionResponse = StringPositionResponse
     sprOctave :: !(Maybe Int),
     sprNoteName :: !Text
   }
-  deriving (Show, Generic)
+  deriving (Show, Eq, Generic)
 
 instance ToJSON StringPositionResponse where
   toJSON StringPositionResponse {..} =
@@ -737,7 +844,40 @@ data FretboardChordNamesResponse = FretboardChordNamesResponse
 instance ToJSON FretboardChordNamesResponse where
   toJSON FretboardChordNamesResponse {..} =
     object
-      [ "chordNames" .= fcnrChordNames
+      [ "entries" .= fcnrChordNames
+      ]
+
+data OptimalTuningRequest = OptimalTuningRequest
+  { otrPreset :: !AnalysisPreset,
+    otrProgression :: ![[PitchClassSpec]],
+    otrK :: !(Maybe Int),
+    otrBaseTuning :: !(Maybe [TuningNoteSpec]),
+    otrStackWeight :: !(Maybe Double),
+    otrScaleWeight :: !(Maybe Double)
+  }
+  deriving (Show, Eq, Generic)
+
+instance FromJSON OptimalTuningRequest where
+  parseJSON = withObject "OptimalTuningRequest" $ \v ->
+    OptimalTuningRequest
+      <$> v .: "preset"
+      <*> v .: "progression"
+      <*> v .:? "k"
+      <*> v .:? "baseTuning"
+      <*> v .:? "stackWeight"
+      <*> v .:? "scaleWeight"
+
+data OptimalTuningResponse = OptimalTuningResponse
+  { otrTuning :: ![TuningNoteSpec],
+    otrFrettings :: ![VoiceLeadingStepResponse]
+  }
+  deriving (Show, Eq, Generic)
+
+instance ToJSON OptimalTuningResponse where
+  toJSON OptimalTuningResponse {..} =
+    object
+      [ "tuning" .= otrTuning,
+        "frettings" .= otrFrettings
       ]
 
 data TonnetzIntervalOptionResponse = TonnetzIntervalOptionResponse
@@ -880,6 +1020,15 @@ maxVoiceCandidatesCap = 50
 clampVoiceCandidates :: Int -> Int
 clampVoiceCandidates n = max 1 (min maxVoiceCandidatesCap n)
 
+defaultMaxVoicePaths :: Int
+defaultMaxVoicePaths = 4
+
+maxVoicePathsCap :: Int
+maxVoicePathsCap = 12
+
+clampVoicePaths :: Int -> Int
+clampVoicePaths n = max 1 (min maxVoicePathsCap n)
+
 --------------------------------------------------------------------------------
 -- Endpoint implementation
 
@@ -926,10 +1075,16 @@ postVoiceLeading VoiceLeadingRequest {..} = do
       candidateCount =
         clampVoiceCandidates $
           fromMaybe defaultMaxVoiceCandidates vlMaxCandidates
-      frettings = optimizeFrettings candidateCount fretboard chordSets
-  when (null frettings) $
-    badRequest "No valid frettings found for the supplied tuning and chords"
-  pure $ buildVoiceLeadingResponse fretboard tuningOctaves frettings
+      pathLimit =
+        clampVoicePaths $
+          fromMaybe defaultMaxVoicePaths vlMaxPaths
+      frettingPaths =
+        optimizeFrettingPaths candidateCount pathLimit fretboard chordSets
+  case NE.nonEmpty frettingPaths of
+    Nothing ->
+      badRequest "No valid frettings found for the supplied tuning and chords"
+    Just nonEmptyPaths ->
+      pure $ buildVoiceLeadingResponse fretboard tuningOctaves nonEmptyPaths
 
 postScaleNotes :: ScaleNotesRequest -> Handler ScaleNotesResponse
 postScaleNotes ScaleNotesRequest {..} = do
@@ -940,9 +1095,9 @@ postScaleNotes ScaleNotesRequest {..} = do
     either (badRequest . T.pack) pure $
       pitchClassSpecToChromatic snrTonic
   let tonicMod = toLocalInterpretation tonicChromatic :: Mod 12
-      scaleClasses = modePitchClasses mode tonicMod Set.empty
+      scaleClasses = modePitchClasses mode tonicMod
       scaleNames = spellScaleDegrees tonicChromatic scaleClasses
-      ionianClasses = modePitchClasses Ionian tonicMod Set.empty
+      ionianClasses = modePitchClasses Ionian tonicMod
       diffPairs =
         [ (tone, name)
           | ((tone, name), ionianTone) <- zip (zip scaleClasses scaleNames) ionianClasses,
@@ -1001,7 +1156,7 @@ postFretboardOccurrences FretboardOccurrencesRequest {..} = do
           spelledMapping =
             case (tonicChromatic, tonicMod, fnsMode) of
               (Just tonicChrom, Just tonicPc, Just mode) ->
-                let degrees = modePitchClasses mode tonicPc Set.empty
+                let degrees = modePitchClasses mode tonicPc
                     names = spellScaleDegrees tonicChrom degrees
                  in Just $
                       Map.fromList $
@@ -1056,6 +1211,638 @@ postFretboardOccurrences FretboardOccurrencesRequest {..} = do
               foOctave = fnoOctave,
               foNoteName = noteLabel
             }
+
+postOptimalTuning :: OptimalTuningRequest -> Handler OptimalTuningResponse
+postOptimalTuning request = do
+  progressionPitchClasses <-
+    mapM
+      ( \chordSpec -> do
+          either (badRequest . T.pack) pure $
+            parsePitchClassSet chordSpec
+      )
+      (otrProgression request)
+
+  baseFretboard <- case otrBaseTuning request of
+    Nothing -> pure (knownTuning Standard)
+    Just specs -> do
+      let parsed = map tuningNoteSpecToChromatic specs
+      case sequence parsed of
+        Left err -> badRequest (T.pack err)
+        Right chroms
+          | null chroms -> badRequest "Tuning must contain at least one string"
+          | otherwise ->
+              pure $
+                Fretboard
+                  { numStrings = length chroms,
+                    tuning = map fst chroms
+                  }
+
+  let annotatedPath = analyzeAnnotated (otrPreset request) progressionPitchClasses
+      steps = getAnnotatedSteps annotatedPath
+      k = fromMaybe 5 (otrK request)
+      defaultWeights = defaultTuningWeightConfig
+      rawStack = fromMaybe (twcStackWeight defaultWeights) (otrStackWeight request)
+      rawScale = fromMaybe (twcScaleWeight defaultWeights) (otrScaleWeight request)
+      sanitizedStack = max 0 rawStack
+      sanitizedScale = max 0 rawScale
+      totalWeight = sanitizedStack + sanitizedScale
+      (stackWeight, scaleWeight) =
+        if totalWeight > 0
+          then (sanitizedStack / totalWeight, sanitizedScale / totalWeight)
+          else (twcStackWeight defaultWeights, twcScaleWeight defaultWeights)
+      weightConfig =
+        defaultWeights
+          { twcStackWeight = stackWeight,
+            twcScaleWeight = scaleWeight
+          }
+      (optimalFretboard, frettings) = findOptimalTuningAndFrettings k weightConfig baseFretboard steps
+
+      tuningSpecs =
+        zipWith
+          ( \chromatic stringIdx ->
+              let standardOctaves = [2, 2, 3, 3, 3, 4]
+                  octave = if stringIdx < length standardOctaves then standardOctaves !! stringIdx else 0
+               in TuningNoteSpecText
+                    ( let letter = chromaticToLetter chromatic
+                          base = letterBasePitch letter
+                          target = fromEnum chromatic
+                          diff = (target - base) `mod` 12
+                       in letterText letter <> accidentalSuffix diff
+                    )
+                    (Just octave)
+          )
+          (tuning optimalFretboard)
+          [0 ..]
+
+      voiceLeadingResponse = buildVoiceLeadingResponse optimalFretboard [] frettings
+
+  pure $
+    OptimalTuningResponse
+      { otrTuning = tuningSpecs,
+        otrFrettings = vlSteps voiceLeadingResponse
+      }
+
+--------------------------------------------------------------------------------
+-- MusicXML endpoints
+
+data MusicXmlSearchRequest = MusicXmlSearchRequest
+  { mxsrComposer :: !(Maybe Text),
+    mxsrTitle :: !(Maybe Text),
+    mxsrLimit :: !(Maybe Int)
+  }
+  deriving (Show, Generic)
+
+instance FromJSON MusicXmlSearchRequest where
+  parseJSON = withObject "MusicXmlSearchRequest" $ \obj ->
+    MusicXmlSearchRequest
+      <$> obj .:? "composer"
+      <*> obj .:? "title"
+      <*> obj .:? "limit"
+
+data MusicXmlSearchEntryResponse = MusicXmlSearchEntryResponse
+  { mxseComposer :: !Text,
+    mxseTitle :: !Text,
+    mxseIdentifier :: !Text
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlSearchEntryResponse where
+  toJSON MusicXmlSearchEntryResponse {..} =
+    object
+      [ "composer" .= mxseComposer,
+        "title" .= mxseTitle,
+        "identifier" .= mxseIdentifier
+      ]
+
+data MusicXmlSearchResponse = MusicXmlSearchResponse
+  { mxsrMatches :: ![MusicXmlSearchEntryResponse]
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlSearchResponse where
+  toJSON MusicXmlSearchResponse {..} =
+    object
+      [ "matches" .= mxsrMatches
+      ]
+
+data MusicXmlLookupRequest = MusicXmlLookupRequest
+  { mxlrComposer :: !Text,
+    mxlrTitle :: !Text,
+    mxlrIncludeXml :: !(Maybe Bool)
+  }
+  deriving (Show, Generic)
+
+instance FromJSON MusicXmlLookupRequest where
+  parseJSON = withObject "MusicXmlLookupRequest" $ \obj ->
+    MusicXmlLookupRequest
+      <$> obj .: "composer"
+      <*> obj .: "title"
+      <*> obj .:? "includeXml"
+
+data MusicXmlVoiceSummaryResponse = MusicXmlVoiceSummaryResponse
+  { mxvsVoiceId :: !Text,
+    mxvsLabel :: !Text,
+    mxvsPartId :: !Text,
+    mxvsPartName :: !Text,
+    mxvsVoiceNumber :: !Text,
+    mxvsNoteCount :: !Int,
+    mxvsStart :: !Double,
+    mxvsEnd :: !Double,
+    mxvsDuration :: !Double,
+    mxvsFirstMeasure :: !(Maybe Int),
+    mxvsLastMeasure :: !(Maybe Int),
+    mxvsLowestMidi :: !(Maybe Int),
+    mxvsHighestMidi :: !(Maybe Int)
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlVoiceSummaryResponse where
+  toJSON MusicXmlVoiceSummaryResponse {..} =
+    object
+      [ "voiceId" .= mxvsVoiceId,
+        "label" .= mxvsLabel,
+        "partId" .= mxvsPartId,
+        "partName" .= mxvsPartName,
+        "voiceNumber" .= mxvsVoiceNumber,
+        "noteCount" .= mxvsNoteCount,
+        "start" .= mxvsStart,
+        "end" .= mxvsEnd,
+        "duration" .= mxvsDuration,
+        "firstMeasure" .= mxvsFirstMeasure,
+        "lastMeasure" .= mxvsLastMeasure,
+        "lowestMidi" .= mxvsLowestMidi,
+        "highestMidi" .= mxvsHighestMidi
+      ]
+
+data MusicXmlLookupResponse = MusicXmlLookupResponse
+  { mxlrComposerOut :: !Text,
+    mxlrTitleOut :: !Text,
+    mxlrIdentifier :: !Text,
+    mxlrMusicXml :: !(Maybe Text),
+    mxlrVoices :: ![MusicXmlVoiceSummaryResponse],
+    mxlrCatalogSize :: !Int
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlLookupResponse where
+  toJSON MusicXmlLookupResponse {..} =
+    object
+      [ "composer" .= mxlrComposerOut,
+        "title" .= mxlrTitleOut,
+        "identifier" .= mxlrIdentifier,
+        "musicXml" .= mxlrMusicXml,
+        "voices" .= mxlrVoices,
+        "catalogSize" .= mxlrCatalogSize
+      ]
+
+data MusicXmlRenderRequest = MusicXmlRenderRequest
+  { mxrrComposer :: !Text,
+    mxrrTitle :: !Text,
+    mxrrVoiceId :: !Text,
+    mxrrStartSeconds :: !(Maybe Double),
+    mxrrDurationSeconds :: !(Maybe Double),
+    mxrrStartMeasure :: !(Maybe Int),
+    mxrrEndMeasure :: !(Maybe Int),
+    mxrrTranspose :: !(Maybe Int),
+    mxrrTuning :: ![TuningNoteSpec],
+    mxrrMaxFrets :: !(Maybe Int)
+  }
+  deriving (Show, Generic)
+
+instance FromJSON MusicXmlRenderRequest where
+  parseJSON = withObject "MusicXmlRenderRequest" $ \obj ->
+    MusicXmlRenderRequest
+      <$> obj .: "composer"
+      <*> obj .: "title"
+      <*> obj .: "voiceId"
+      <*> obj .:? "start"
+      <*> obj .:? "duration"
+      <*> obj .:? "startMeasure"
+      <*> obj .:? "endMeasure"
+      <*> obj .:? "transpose"
+      <*> obj .: "tuning"
+      <*> obj .:? "maxFrets"
+
+data MusicXmlWindowResponse = MusicXmlWindowResponse
+  { mxwStart :: !Double,
+    mxwEnd :: !Double,
+    mxwDuration :: !Double
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlWindowResponse where
+  toJSON MusicXmlWindowResponse {..} =
+    object
+      [ "start" .= mxwStart,
+        "end" .= mxwEnd,
+        "duration" .= mxwDuration
+      ]
+
+data MusicXmlRenderedNoteResponse = MusicXmlRenderedNoteResponse
+  { mxrnSequenceIndex :: !Int,
+    mxrnAbsoluteIndex :: !Int,
+    mxrnStart :: !Double,
+    mxrnEnd :: !Double,
+    mxrnDuration :: !Double,
+    mxrnRelativeStart :: !Double,
+    mxrnRelativeEnd :: !Double,
+    mxrnRelativeDuration :: !Double,
+    mxrnMeasure :: !Int,
+    mxrnMidi :: !Int,
+    mxrnPitchClass :: !Int,
+    mxrnPitchClassName :: !Text,
+    mxrnNoteName :: !Text,
+    mxrnOctave :: !(Maybe Int),
+    mxrnColor :: !Text
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlRenderedNoteResponse where
+  toJSON MusicXmlRenderedNoteResponse {..} =
+    object
+      [ "sequenceIndex" .= mxrnSequenceIndex,
+        "absoluteIndex" .= mxrnAbsoluteIndex,
+        "start" .= mxrnStart,
+        "end" .= mxrnEnd,
+        "duration" .= mxrnDuration,
+        "relativeStart" .= mxrnRelativeStart,
+        "relativeEnd" .= mxrnRelativeEnd,
+        "relativeDuration" .= mxrnRelativeDuration,
+        "measure" .= mxrnMeasure,
+        "midi" .= mxrnMidi,
+        "pitchClass" .= mxrnPitchClass,
+        "pitchClassName" .= mxrnPitchClassName,
+        "noteName" .= mxrnNoteName,
+        "octave" .= mxrnOctave,
+        "color" .= mxrnColor
+      ]
+
+data MusicXmlRenderResponse = MusicXmlRenderResponse
+  { mxrrComposerOut :: !Text,
+    mxrrTitleOut :: !Text,
+    mxrrIdentifier :: !Text,
+    mxrrVoiceIdOut :: !Text,
+    mxrrVoiceLabel :: !Text,
+    mxrrWindow :: !MusicXmlWindowResponse,
+    mxrrNotes :: ![MusicXmlRenderedNoteResponse],
+    mxrrPitchClasses :: ![Int],
+    mxrrPitchClassNames :: ![Text],
+    mxrrOccurrences :: ![FretboardOccurrenceResponse],
+    mxrrFirstMeasure :: !(Maybe Int),
+    mxrrLastMeasure :: !(Maybe Int)
+  }
+  deriving (Show, Generic)
+
+instance ToJSON MusicXmlRenderResponse where
+  toJSON MusicXmlRenderResponse {..} =
+    object
+      [ "composer" .= mxrrComposerOut,
+        "title" .= mxrrTitleOut,
+        "identifier" .= mxrrIdentifier,
+        "voiceId" .= mxrrVoiceIdOut,
+        "voiceLabel" .= mxrrVoiceLabel,
+        "window" .= mxrrWindow,
+        "notes" .= mxrrNotes,
+        "pitchClasses" .= mxrrPitchClasses,
+        "pitchClassNames" .= mxrrPitchClassNames,
+        "occurrences" .= mxrrOccurrences,
+        "firstMeasure" .= mxrrFirstMeasure,
+        "lastMeasure" .= mxrrLastMeasure
+      ]
+
+postMusicXmlSearch ::
+  ServerContext ->
+  MusicXmlSearchRequest ->
+  Handler MusicXmlSearchResponse
+postMusicXmlSearch ctx MusicXmlSearchRequest {..} = do
+  catalog <- requireCatalog ctx
+  let normalize txt =
+        let trimmed = T.strip txt
+         in if T.null trimmed then Nothing else Just trimmed
+      composerTerm = mxsrComposer >>= normalize
+      titleTerm = mxsrTitle >>= normalize
+  when (composerTerm == Nothing && titleTerm == Nothing) $
+    badRequest "Provide at least one of composer or title for search."
+  let limit = case mxsrLimit of
+        Just n | n > 0 -> Just n
+        _ -> Nothing
+      params =
+        CatalogSearchParams
+          { cspComposer = composerTerm,
+            cspTitle = titleTerm,
+            cspLimit = limit
+          }
+      matches =
+        fmap
+          ( \CatalogEntry {..} ->
+              MusicXmlSearchEntryResponse
+                { mxseComposer = ceComposer,
+                  mxseTitle = ceTitle,
+                  mxseIdentifier = ceIdentifier
+                }
+          )
+          (searchCatalog catalog params)
+  pure MusicXmlSearchResponse {mxsrMatches = matches}
+
+postMusicXmlLookup ::
+  ServerContext ->
+  MusicXmlLookupRequest ->
+  Handler MusicXmlLookupResponse
+postMusicXmlLookup ctx MusicXmlLookupRequest {..} = do
+  catalog <- requireCatalog ctx
+  let composer = T.strip mxlrComposer
+      title = T.strip mxlrTitle
+  when (T.null composer || T.null title) $
+    badRequest "composer and title must be provided"
+  entry <-
+    maybe
+      (pieceNotFound composer title)
+      pure
+      (lookupPiece catalog composer title)
+  parsed <-
+    case parseMusicXml (ceXml entry) of
+      Left (MusicXmlError err) ->
+        throwJSONError err500 ("Failed to parse MusicXML: " <> err)
+      Right piece -> pure piece
+  let includeXml = fromMaybe True mxlrIncludeXml
+      voiceSummaries = fmap voiceSummaryToResponse (pmSummaries parsed)
+      responseXml = if includeXml then Just (ceXml entry) else Nothing
+  pure
+    MusicXmlLookupResponse
+      { mxlrComposerOut = ceComposer entry,
+        mxlrTitleOut = ceTitle entry,
+        mxlrIdentifier = ceIdentifier entry,
+        mxlrMusicXml = responseXml,
+        mxlrVoices = voiceSummaries,
+        mxlrCatalogSize = catalogSize catalog
+      }
+
+postMusicXmlRender ::
+  ServerContext ->
+  MusicXmlRenderRequest ->
+  Handler MusicXmlRenderResponse
+postMusicXmlRender ctx MusicXmlRenderRequest {..} = do
+  catalog <- requireCatalog ctx
+  let composer = T.strip mxrrComposer
+      title = T.strip mxrrTitle
+      voiceId = T.strip mxrrVoiceId
+  when (T.null composer || T.null title) $
+    badRequest "composer and title must be provided"
+  when (T.null voiceId) $
+    badRequest "voiceId must be provided"
+  entry <-
+    maybe
+      (pieceNotFound composer title)
+      pure
+      (lookupPiece catalog composer title)
+  parsed <-
+    case parseMusicXml (ceXml entry) of
+      Left (MusicXmlError err) ->
+        throwJSONError err500 ("Failed to parse MusicXML: " <> err)
+      Right piece -> pure piece
+  voiceData <-
+    maybe
+      (badRequest $ "Voice \"" <> voiceId <> "\" not found in piece")
+      pure
+      (Map.lookup voiceId (pmVoices parsed))
+  let voiceSummary = vdSummary voiceData
+  parsedTuning <-
+    either (badRequest . T.pack) pure $
+      traverse tuningNoteSpecToChromatic mxrrTuning
+  when (null parsedTuning) $
+    badRequest "tuning must contain at least one string"
+  let defaultMaxFrets = 15
+      rawMaxFrets = fromMaybe defaultMaxFrets mxrrMaxFrets
+      maxFrets = if rawMaxFrets > 0 then rawMaxFrets else defaultMaxFrets
+      fretboard =
+        Fretboard
+          { numStrings = length parsedTuning,
+            tuning = fmap fst parsedTuning
+          }
+      baseOctaves = fmap snd parsedTuning
+      defaultStartSeconds = rationalToDouble (vsStart voiceSummary)
+      sanitizedStart = max 0 (fromMaybe defaultStartSeconds mxrrStartSeconds)
+      requestedDuration =
+        case mxrrDurationSeconds of
+          Just d | d > 0 -> Just d
+          _ -> Nothing
+      startMeasureRaw = fmap (max 1) mxrrStartMeasure
+      endMeasureRaw = fmap (max 1) mxrrEndMeasure
+      (startMeasureOpt, endMeasureOpt) =
+        case (startMeasureRaw, endMeasureRaw) of
+          (Just s, Just e) | e < s -> (Just s, Just s)
+          other -> other
+      transposeSemitones = fromMaybe 0 mxrrTranspose
+      startThreshold = toRational sanitizedStart
+      endThreshold =
+        fmap (\d -> startThreshold + toRational d) requestedDuration
+      timeFiltered =
+        filter
+          (\note ->
+             noteEnd note > startThreshold
+               && maybe
+                 True
+                 (\limit -> vnStart note < limit)
+                 endThreshold
+          )
+          (vdNotes voiceData)
+      measureFiltered =
+        filter
+          ( \note ->
+              maybe True (\sm -> vnMeasure note >= sm) startMeasureOpt
+                && maybe True (\em -> vnMeasure note <= em) endMeasureOpt
+          )
+          timeFiltered
+      selectedNotes = measureFiltered
+      firstMeasure =
+        if null selectedNotes
+          then startMeasureOpt
+          else Just (minimum (fmap vnMeasure selectedNotes))
+      lastMeasure =
+        if null selectedNotes
+          then endMeasureOpt <|> startMeasureOpt
+          else Just (maximum (fmap vnMeasure selectedNotes))
+      transposedNotes = fmap (transposeVoiceNote transposeSemitones) selectedNotes
+      windowEnd =
+        case requestedDuration of
+          Just duration -> sanitizedStart + duration
+          Nothing ->
+            if null selectedNotes
+              then sanitizedStart
+              else rationalToDouble (maximum (fmap noteEnd selectedNotes))
+      windowDuration = max 0 (windowEnd - sanitizedStart)
+      renderedNotes =
+        zipWith
+          (renderedNoteToResponse sanitizedStart windowEnd windowDuration)
+          [0 ..]
+          transposedNotes
+      orderedChromaticsList = orderedChromatics transposedNotes
+      pitchClassInts = fmap (normalizePitchClassInt . fromEnum) orderedChromaticsList
+      pitchClassNames = fmap (T.pack . show) orderedChromaticsList
+      chromaticSet = Set.fromList orderedChromaticsList
+      fretboardOccurrences =
+        occurrencesForPitchClasses
+          fretboard
+          maxFrets
+          baseOctaves
+          chromaticSet
+      occurrenceResponses =
+        fmap fretboardOccurrenceToResponse fretboardOccurrences
+      windowInfo =
+        MusicXmlWindowResponse
+          { mxwStart = sanitizedStart,
+            mxwEnd = windowEnd,
+            mxwDuration = windowDuration
+          }
+  pure
+    MusicXmlRenderResponse
+      { mxrrComposerOut = ceComposer entry,
+        mxrrTitleOut = ceTitle entry,
+        mxrrIdentifier = ceIdentifier entry,
+        mxrrVoiceIdOut = voiceId,
+        mxrrVoiceLabel = vsLabel voiceSummary,
+        mxrrWindow = windowInfo,
+        mxrrNotes = renderedNotes,
+        mxrrPitchClasses = pitchClassInts,
+        mxrrPitchClassNames = pitchClassNames,
+        mxrrOccurrences = occurrenceResponses,
+        mxrrFirstMeasure = firstMeasure,
+        mxrrLastMeasure = lastMeasure
+      }
+
+voiceSummaryToResponse :: VoiceSummary -> MusicXmlVoiceSummaryResponse
+voiceSummaryToResponse VoiceSummary {..} =
+  MusicXmlVoiceSummaryResponse
+    { mxvsVoiceId = vsVoiceId,
+      mxvsLabel = vsLabel,
+      mxvsPartId = vsPartId,
+      mxvsPartName = vsPartName,
+      mxvsVoiceNumber = vsVoiceNumber,
+      mxvsNoteCount = vsNoteCount,
+      mxvsStart = rationalToDouble vsStart,
+      mxvsEnd = rationalToDouble vsEnd,
+      mxvsDuration = rationalToDouble vsTotalDuration,
+      mxvsFirstMeasure = vsFirstMeasure,
+      mxvsLastMeasure = vsLastMeasure,
+      mxvsLowestMidi = vsLowestMidi,
+      mxvsHighestMidi = vsHighestMidi
+    }
+
+renderedNoteToResponse ::
+  Double ->
+  Double ->
+  Double ->
+  Int ->
+  VoiceNote ->
+  MusicXmlRenderedNoteResponse
+renderedNoteToResponse windowStart windowEnd windowDuration sequenceIdx note@VoiceNote {..} =
+  let absoluteStart = rationalToDouble vnStart
+      absoluteEnd = rationalToDouble (noteEnd note)
+      absoluteDuration = rationalToDouble vnDuration
+      clampedStart = max 0 (absoluteStart - windowStart)
+      clampedStartLimited = min clampedStart windowDuration
+      clampedEndRaw = max 0 (min absoluteEnd windowEnd - windowStart)
+      clampedEnd = min clampedEndRaw windowDuration
+      relativeDuration = max 0 (clampedEnd - clampedStartLimited)
+      pitchClassNameText = T.pack (show vnChromatic)
+      pitchClassInt = normalizePitchClassInt vnPitchClass
+   in MusicXmlRenderedNoteResponse
+        { mxrnSequenceIndex = sequenceIdx,
+          mxrnAbsoluteIndex = vnIndex,
+          mxrnStart = absoluteStart,
+          mxrnEnd = absoluteEnd,
+          mxrnDuration = absoluteDuration,
+          mxrnRelativeStart = clampedStartLimited,
+          mxrnRelativeEnd = clampedEnd,
+          mxrnRelativeDuration = relativeDuration,
+          mxrnMeasure = vnMeasure,
+          mxrnMidi = vnMidi,
+          mxrnPitchClass = pitchClassInt,
+          mxrnPitchClassName = pitchClassNameText,
+          mxrnNoteName = vnNoteName,
+          mxrnOctave = vnOctave,
+          mxrnColor = viridisColor sequenceIdx
+        }
+
+orderedChromatics :: [VoiceNote] -> [Chromatic]
+orderedChromatics =
+  foldl'
+    ( \acc note ->
+        let chrom = vnChromatic note
+         in if chrom `elem` acc then acc else acc <> [chrom]
+    )
+    []
+
+normalizePitchClassInt :: Int -> Int
+normalizePitchClassInt n =
+  let r = n `mod` 12
+   in if r < 0 then r + 12 else r
+
+formatChromaticWithOctave :: Chromatic -> Maybe Int -> Text
+formatChromaticWithOctave chrom maybeOctave =
+  let base = T.pack (show chrom)
+   in maybe base (\oct -> base <> T.pack (show oct)) maybeOctave
+
+transposeVoiceNote :: Int -> VoiceNote -> VoiceNote
+transposeVoiceNote semitoneShift note@VoiceNote { vnChromatic = chromaticBase, vnMidi = midiBase, vnPitchClass = pitchClassBase, .. }
+  | semitoneShift == 0 = note
+  | otherwise =
+      let chromShift =
+            transposeChromatic
+              chromaticBase
+              (transposition (fromIntegral semitoneShift))
+          midiShift = midiBase + semitoneShift
+          pitchClassShift = normalizePitchClassInt (pitchClassBase + semitoneShift)
+          octaveShift = Just (midiShift `div` 12 - 1)
+          labelShift = formatChromaticWithOctave chromShift octaveShift
+       in note
+            { vnMidi = midiShift,
+              vnChromatic = chromShift,
+              vnPitchClass = pitchClassShift,
+              vnOctave = octaveShift,
+              vnNoteName = labelShift
+            }
+
+fretboardOccurrenceToResponse ::
+  FretboardNoteOccurrence ->
+  FretboardOccurrenceResponse
+fretboardOccurrenceToResponse FretboardNoteOccurrence {..} =
+  let pitchClassInt = fromIntegral (unMod fnoPitchClass)
+      pitchName = pitchClassName fnoPitchClass
+      noteLabel =
+        maybe
+          pitchName
+          (\oct -> pitchName <> T.pack (show oct))
+          fnoOctave
+   in FretboardOccurrenceResponse
+        { foString = fnoString,
+          foFret = fnoFret,
+          foPitchClass = pitchClassInt,
+          foPitchClassName = pitchName,
+          foOctave = fnoOctave,
+          foNoteName = noteLabel
+        }
+
+requireCatalog :: ServerContext -> Handler MusicCatalog
+requireCatalog ServerContext {..} =
+  case scCatalog of
+    Just catalog -> pure catalog
+    Nothing ->
+      throwJSONError
+        err500
+        "music21 catalog is not loaded on the server; run the catalog builder before querying."
+
+pieceNotFound :: Text -> Text -> Handler a
+pieceNotFound composer title =
+  badRequest $
+    "Unable to find piece \""
+      <> title
+      <> "\" by \""
+      <> composer
+      <> "\" in the music21 catalog"
+
+rationalToDouble :: Rational -> Double
+rationalToDouble = realToFrac
 
 postFretboardChordNames :: FretboardChordNamesRequest -> Handler FretboardChordNamesResponse
 postFretboardChordNames FretboardChordNamesRequest {..} = do
@@ -1139,13 +1926,14 @@ buildResponse preset (AnnotatedHarmonicPath steps) =
           pitchInts = fmap (fromIntegral . unMod) pitchList
           pitchNames = fmap pitchClassName pitchList
           (scaleRoot, _) =
-            modeScaleWithRoot annotationMode annotationKeyCenter stepPitchClasses
+            modeScaleWithRoot annotationMode annotationKeyCenter
           tonicChromatic = toLocalInterpretation scaleRoot :: Chromatic
           scalePitchClasses =
-            modePitchClasses annotationMode scaleRoot Set.empty
+            modePitchClasses annotationMode scaleRoot
           scalePitchNames = spellScaleDegrees tonicChromatic scalePitchClasses
           scalePitchInts = fmap (fromIntegral . unMod) scalePitchClasses
-          ionianPitchClasses = modePitchClasses Ionian scaleRoot Set.empty
+          ionianPitchClasses = modePitchClasses Ionian scaleRoot
+          scaleDegreeLabels = degreeLabelsForScale scalePitchClasses ionianPitchClasses
           deviationPairs =
             [ (tone, name)
               | ((tone, name), ionianTone) <-
@@ -1156,38 +1944,65 @@ buildResponse preset (AnnotatedHarmonicPath steps) =
           scaleDeviationInts = fmap (fromIntegral . unMod) scaleDeviationClasses
           scaleDeviationNames = fmap snd deviationPairs
           FunctionalHarmonyAnnotation {..} = stepHarmony
-     in HarmonicStepResponse
-          { hsIndex = idx,
-            hsTonality = fromIntegral (unMod scaleRoot),
-            hsKey = keyDescription annotationMode scaleRoot,
-            hsWeight = value,
-            hsPitchClasses = pitchInts,
-            hsPitchClassNames = pitchNames,
-            hsScalePitchClasses = scalePitchInts,
-            hsScalePitchClassNames = scalePitchNames,
-            hsScaleDeviationPitchClasses = scaleDeviationInts,
-            hsScaleDeviationPitchClassNames = scaleDeviationNames,
-            hsMode = modeToText annotationMode,
-            hsFunction = functionToText annotationFunction,
-            hsDegree = degreeToText annotationDegree,
-            hsRomanNumeral = fmap T.pack annotationRomanNumeral
-          }
+       in HarmonicStepResponse
+            { hsIndex = idx,
+              hsTonality = fromIntegral (unMod scaleRoot),
+              hsKey = keyDescription annotationMode scaleRoot,
+              hsWeight = value,
+              hsPitchClasses = pitchInts,
+              hsPitchClassNames = pitchNames,
+              hsScalePitchClasses = scalePitchInts,
+              hsScalePitchClassNames = scalePitchNames,
+              hsScaleDegreeLabels = scaleDegreeLabels,
+              hsScaleDeviationPitchClasses = scaleDeviationInts,
+              hsScaleDeviationPitchClassNames = scaleDeviationNames,
+              hsMode = modeToText annotationMode,
+              hsFunction = functionToText annotationFunction,
+              hsDegree = degreeToText annotationDegree,
+              hsRomanNumeral = fmap T.pack annotationRomanNumeral
+            }
 
-buildVoiceLeadingResponse :: Fretboard -> [Maybe Int] -> [Fretting] -> VoiceLeadingResponse
-buildVoiceLeadingResponse fretboard baseOctaves frettings =
+buildVoiceLeadingResponse ::
+  Fretboard ->
+  [Maybe Int] ->
+  NonEmpty [Fretting] ->
   VoiceLeadingResponse
-    { vlTotalCost = totalDifficulty + totalTransitions,
-      vlSteps = steps
+buildVoiceLeadingResponse fretboard baseOctaves frettingPaths =
+  VoiceLeadingResponse
+    { vlTotalCost = vlcTotalCost primaryCandidate,
+      vlSteps = vlcSteps primaryCandidate,
+      vlCandidates = NE.toList candidateResponses
     }
   where
-    stepTriples =
-      zip3
-        [0 ..]
-        frettings
-        (Nothing : fmap Just frettings)
-    steps = fmap buildStep stepTriples
-    totalDifficulty = sum (fmap vlsDifficulty steps)
-    totalTransitions = sum (fmap vlsTransitionCost steps)
+    candidateResponses ::
+      NonEmpty VoiceLeadingCandidateResponse
+    candidateResponses =
+      NE.zipWith renderCandidate indices frettingPaths
+
+    primaryCandidate :: VoiceLeadingCandidateResponse
+    primaryCandidate = NE.head candidateResponses
+
+    indices :: NonEmpty Int
+    indices = 0 :| [1 ..]
+
+    renderCandidate :: Int -> [Fretting] -> VoiceLeadingCandidateResponse
+    renderCandidate idx frettings =
+      let steps = buildSteps frettings
+          totalDifficulty = sum (fmap vlsDifficulty steps)
+          totalTransitions = sum (fmap vlsTransitionCost steps)
+       in VoiceLeadingCandidateResponse
+            { vlcIndex = idx,
+              vlcTotalCost = totalDifficulty + totalTransitions,
+              vlcSteps = steps
+            }
+
+    buildSteps :: [Fretting] -> [VoiceLeadingStepResponse]
+    buildSteps frettings =
+      fmap buildStep $
+        zip3
+          [0 ..]
+          frettings
+          (Nothing : fmap Just frettings)
 
     buildStep :: (Int, Fretting, Maybe Fretting) -> VoiceLeadingStepResponse
     buildStep (idx, current, prev) =
@@ -1212,7 +2027,8 @@ buildVoiceLeadingResponse fretboard baseOctaves frettings =
         pitchClasses = fmap (fromIntegral . unMod) pitchMods
         pitchNames = fmap pitchClassName pitchMods
         stringPositions =
-          fmap positionToResponse
+          fmap
+            positionToResponse
             (Set.toAscList (frets current))
 
         positionToResponse :: (Int, Maybe (Finger, Int)) -> StringPositionResponse
@@ -1367,6 +2183,7 @@ tuningNoteSpecToChromatic = \case
     let idx = (val `mod` 12 + 12) `mod` 12
         chrom = toEnum idx :: Chromatic
      in pure (chrom, maybeOctave)
+
 pitchClassName :: Mod 12 -> Text
 pitchClassName n =
   T.pack . show $ (toLocalInterpretation n :: Chromatic)
@@ -1404,28 +2221,6 @@ keyDescription mode tonic =
 
 modeFromText :: Text -> Maybe Mode
 modeFromText txt = Map.lookup (normalizeName txt) modeNameMap
-
-modeScale :: Mode -> HeptatonicScale (Mod 12)
-modeScale = \case
-  Ionian -> cIonian
-  Dorian -> cDorian
-  Phrygian -> cPhrygian
-  Lydian -> cLydian
-  Mixolydian -> cMixolydian
-  Aeolian -> cAeolian
-  Locrian -> cLocrian
-
-modePitchClasses :: Mode -> Mod 12 -> Set (Mod 12) -> [Mod 12]
-modePitchClasses mode defaultTonic pitchHints =
-  snd (modeScaleWithRoot mode defaultTonic pitchHints)
-
-modeScaleWithRoot :: Mode -> Mod 12 -> Set (Mod 12) -> (Mod 12, [Mod 12])
-modeScaleWithRoot mode tonic _ =
-  let rooted = transposeScale (transposition shift) (modeScale mode)
-   in (tonic, toList rooted)
-  where
-    shift = tonic - baseRoot
-    HeptatonicScale baseRoot _ _ _ _ _ _ = modeScale mode
 
 data NoteLetter
   = LetterC
@@ -1498,6 +2293,44 @@ spellScaleDegrees tonic degrees =
           base = letterBasePitch letter
           diff = (target - base) `mod` 12
        in letterText letter <> accidentalSuffix diff
+
+degreeBaseLabels :: [Text]
+degreeBaseLabels = ["1", "2", "3", "4", "5", "6", "7"]
+
+degreeLabelsForScale :: [Mod 12] -> [Mod 12] -> [Text]
+degreeLabelsForScale degrees ionianDegrees =
+  zipWith3 degreeLabel [0 :: Int ..] degrees ionianDegrees
+  where
+    degreeLabel idx tone ion =
+      let base = degreeBaseLabels !! (idx `mod` length degreeBaseLabels)
+          diff = semitoneDifference tone ion
+       in labelForDifference (idx `mod` length degreeBaseLabels) base diff
+
+semitoneDifference :: Mod 12 -> Mod 12 -> Int
+semitoneDifference tone ion =
+  let toneInt = fromIntegral (unMod tone) :: Int
+      ionInt = fromIntegral (unMod ion) :: Int
+      diff = (toneInt - ionInt) `mod` 12
+   in if diff > 6 then diff - 12 else diff
+
+labelForDifference :: Int -> Text -> Int -> Text
+labelForDifference idx base diff
+  | diff == 0 = base
+  | diff == -1 =
+      case idx of
+        2 -> "min3"
+        5 -> "min6"
+        6 -> "min7"
+        4 -> "dim5"
+        _ -> T.cons 'b' base
+  | diff == 1 =
+      case idx of
+        3 -> "aug4"
+        _ -> T.cons '#' base
+  | diff < 0 =
+      T.replicate (abs diff) (T.singleton 'b') <> base
+  | otherwise =
+      T.replicate diff (T.singleton '#') <> base
 
 modeNameMap :: Map Text Mode
 modeNameMap =

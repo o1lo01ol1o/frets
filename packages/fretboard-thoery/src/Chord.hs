@@ -314,12 +314,6 @@ findScaleDegree scale root =
       maybeIndex = elemIndex root scaleNotes
    in fmap (degrees !!) maybeIndex
 
--- Helper function to transpose a Chromatic by a given interval
-transposeChromatic :: Chromatic -> AffineSymmetry (Mod 12) -> Chromatic
-transposeChromatic c i =
-  toLocalInterpretation . runIdentity $
-    transposeFunctor i (Identity $ toLocalInterpretation c)
-
 chromaticsToChords :: Set Chromatic -> Set Chord
 chromaticsToChords chromatics = Set.fromList $ concat $ parMap rseq findChordsForChromatic (Set.toList chromatics)
   where

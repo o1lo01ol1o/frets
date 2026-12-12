@@ -113,6 +113,7 @@ const dedupeOrdered = <T,>(values: readonly T[]): T[] => {
 
 export type RecordedChord = {
   id: string;
+  baseMidiNotes: number[];
   midiNotes: number[];
   pitchClassNames: string[];
   noteNames: string[];
@@ -240,7 +241,11 @@ const equalMidiSets = (a: number[] | null, b: number[]): boolean => {
 
 type TonnetzWidgetProps = {
   serverUrl: string;
-  onRecordedStack?: (payload: { chords: RecordedChord[]; progression: number[][] }) => void;
+  onRecordedStack?: (payload: {
+    chords: RecordedChord[];
+    progression: number[][];
+    baseProgression: number[][];
+  }) => void;
   onRecordingStateChange?: (isRecording: boolean) => void;
   onLoopEvent?: (payload: { index: number; active: boolean }) => void;
 };
@@ -440,12 +445,17 @@ export function TonnetzWidget({
       if (!onRecordedStack) {
         return;
       }
+      const baseProgression = chords.map((entry) =>
+        Array.from(
+          new Set(entry.baseMidiNotes.map((value) => normalisePitchClass(value)))
+        ).sort((a, b) => a - b)
+      );
       const progression = chords.map((entry) =>
         Array.from(
           new Set(entry.midiNotes.map((value) => normalisePitchClass(value)))
         ).sort((a, b) => a - b)
       );
-      onRecordedStack({ chords, progression });
+      onRecordedStack({ chords, progression, baseProgression });
     },
     [onRecordedStack]
   );
@@ -458,7 +468,7 @@ export function TonnetzWidget({
       return;
     }
     if (recordedChords.length === 0) {
-      onRecordedStack({ chords: [], progression: [] });
+      onRecordedStack({ chords: [], progression: [], baseProgression: [] });
       return;
     }
     emitRecordedStack(recordedChords);
@@ -1483,7 +1493,8 @@ export function TonnetzWidget({
         return prev;
       }
       return prev.map((entry) => {
-        const transposedMidi = entry.midiNotes.map((note) => clampMidi(note + delta));
+        const newTranspose = entry.transpose + delta;
+        const transposedMidi = entry.baseMidiNotes.map((note) => clampMidi(note + newTranspose));
         const pitchClassNames = dedupeOrdered(
           transposedMidi.map((note) => pitchClassNameFromNumber(note))
         );
@@ -1493,7 +1504,7 @@ export function TonnetzWidget({
           midiNotes: transposedMidi,
           pitchClassNames,
           noteNames,
-          transpose: entry.transpose + delta
+          transpose: newTranspose
         };
       });
     });
@@ -1757,6 +1768,7 @@ export function TonnetzWidget({
 
   const recordChord = useCallback(
     (
+      baseMidiNotes: number[],
       midiNotes: number[],
       labels: { pitchClassNames: string[]; noteNames: string[] },
       fallback: ChordNameInfo,
@@ -1767,6 +1779,7 @@ export function TonnetzWidget({
       }
       const entry: RecordedChord = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        baseMidiNotes: baseMidiNotes.map(clampMidi),
         midiNotes: midiNotes.map(clampMidi),
         pitchClassNames: [...labels.pitchClassNames],
         noteNames: [...labels.noteNames],
@@ -1987,7 +2000,8 @@ export function TonnetzWidget({
     };
 
     const activatePolygon = (polygon: TonnetzPolygonResponse) => {
-      const transposedMidi = polygon.midiNotes.map((value) => clampMidi(value + transposeSemitones));
+      const baseMidiNotes = polygon.midiNotes.map((value) => clampMidi(value));
+      const transposedMidi = baseMidiNotes.map((value) => clampMidi(value + transposeSemitones));
       const labels = buildChordLabels(polygon, transposeSemitones);
       const fallbackInfo: ChordNameInfo = {
         name: null,
@@ -2008,7 +2022,13 @@ export function TonnetzWidget({
         noteNames: [...labels.noteNames],
         transpose: transposeSemitones
       });
-      const recordedId = recordChord(transposedMidi, labels, fallbackInfo, transposeSemitones);
+      const recordedId = recordChord(
+        baseMidiNotes,
+        transposedMidi,
+        labels,
+        fallbackInfo,
+        transposeSemitones
+      );
 
       void Promise.all([ensureMidiOut(), ensureMidiMixerOut()])
         .then(([synthOut, mixerOut]) => {

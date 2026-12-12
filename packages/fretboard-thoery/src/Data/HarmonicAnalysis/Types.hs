@@ -41,6 +41,9 @@ module Data.HarmonicAnalysis.Types
     Mode (..),
     Function (..),
     ChainOfThirds (..),
+    modeScale,
+    modeScaleWithRoot,
+    modePitchClasses,
 
     -- * Transition Weights
     TensionTable (..),
@@ -86,6 +89,7 @@ where
 
 import Chord
 import Control.Parallel.Strategies (NFData)
+import Data.Foldable (toList)
 import Data.Mod
 import Data.Set (Set)
 import Data.Vector (Vector)
@@ -150,6 +154,27 @@ data FunctionalHarmonyAnnotation = FunctionalHarmonyAnnotation
     annotationKeyCenter :: Mod 12
   }
   deriving (Eq, Show, Generic, NFData)
+
+modeScale :: Mode -> HeptatonicScale (Mod 12)
+modeScale mode =
+  case mode of
+    Ionian -> cIonian
+    Dorian -> cDorian
+    Phrygian -> cPhrygian
+    Lydian -> cLydian
+    Mixolydian -> cMixolydian
+    Aeolian -> cAeolian
+    Locrian -> cLocrian
+
+modeScaleWithRoot :: Mode -> Mod 12 -> (Mod 12, [Mod 12])
+modeScaleWithRoot mode tonic =
+  let rooted = transposeScale (transposition shift) (modeScale mode)
+      HeptatonicScale baseRoot _ _ _ _ _ _ = modeScale mode
+      shift = tonic - baseRoot
+   in (tonic, toList rooted)
+
+modePitchClasses :: Mode -> Mod 12 -> [Mod 12]
+modePitchClasses mode tonic = snd (modeScaleWithRoot mode tonic)
 
 -- | A harmonic analysis step enriched with the originating pitch-class set
 -- and functional label computed from the runtime configuration.

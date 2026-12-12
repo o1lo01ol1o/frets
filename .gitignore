@@ -37,3 +37,6 @@ dist-newstyle/
 # JavaScript dependencies
 node_modules/
 **/node_modules/
+
+# Build artifacts
+build/music21_corpus_catalog.json

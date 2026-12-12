@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TonnetzWidget, { type RecordedChord } from "./TonnetzWidget";
+import MusicXmlExplorer from "./MusicXmlExplorer";
 import FretboardOverlayDiagram, {
   DEFAULT_CHORD_COLOR,
   DEFAULT_SCALE_DIFF_OUTLINE_COLOR,
@@ -22,6 +23,7 @@ type HarmonicStepResponse = {
   pitchClassNames: string[];
   scalePitchClasses?: number[];
   scalePitchClassNames?: string[];
+  scaleDegreeLabels?: string[];
   scaleDeviationPitchClasses?: number[];
   scaleDeviationPitchClassNames?: string[];
   mode: string;
@@ -55,9 +57,21 @@ type VoiceLeadingStep = {
   positions: VoiceLeadingStringPosition[];
 };
 
-type VoiceLeadingResponse = {
+type VoiceLeadingCandidate = {
+  index: number;
   totalCost: number;
   steps: VoiceLeadingStep[];
+};
+
+type VoiceLeadingResponse = {
+  totalCost?: number;
+  steps: VoiceLeadingStep[];
+  candidates?: VoiceLeadingCandidate[];
+};
+
+type OptimalTuningResponse = {
+  tuning: { note: string; octave: number | null }[];
+  frettings: VoiceLeadingStep[];
 };
 
 type ScaleNotesResponsePayload = {
@@ -84,6 +98,7 @@ const DEFAULT_GUITAR_TUNING = ["E2", "A2", "D3", "G3", "B3", "E4"] as const;
 
 const GUITAR_STRING_OCTAVES = [2, 2, 3, 3, 3, 4] as const;
 const BASS_STRING_OCTAVES = [1, 1, 2, 2] as const;
+const MAX_VOICING_PATHS = 4;
 
 const makeGuitarTuning = (notes: string[]): string[] =>
   notes.map((note, index) => `${note}${GUITAR_STRING_OCTAVES[index] ?? GUITAR_STRING_OCTAVES[GUITAR_STRING_OCTAVES.length - 1]}`);
@@ -223,6 +238,21 @@ const CHROMATIC_NAMES: readonly string[] = [
   "B"
 ] as const;
 
+const ENHARMONIC_LABELS: readonly string[][] = [
+  ["C", "B#"],
+  ["Db", "Cs"],
+  ["D"],
+  ["Eb", "Ds"],
+  ["E", "Fb"],
+  ["F", "E#"],
+  ["Gb", "Fs"],
+  ["G"],
+  ["Ab", "Gs"],
+  ["A"],
+  ["Bb", "As"],
+  ["B", "Cb"]
+] as const;
+
 const MODE_INTERVALS: Record<string, number[]> = {
   Ionian: [0, 2, 4, 5, 7, 9, 11],
   Major: [0, 2, 4, 5, 7, 9, 11],
@@ -233,6 +263,18 @@ const MODE_INTERVALS: Record<string, number[]> = {
   Aeolian: [0, 2, 3, 5, 7, 8, 10],
   Minor: [0, 2, 3, 5, 7, 8, 10],
   Locrian: [0, 1, 3, 5, 6, 8, 10]
+};
+
+const MODE_DEGREE_LABELS: Record<string, readonly string[]> = {
+  Ionian: ["1", "2", "3", "4", "5", "6", "7"],
+  Major: ["1", "2", "3", "4", "5", "6", "7"],
+  Dorian: ["1", "2", "min3", "4", "5", "6", "min7"],
+  Phrygian: ["1", "min2", "min3", "4", "5", "min6", "min7"],
+  Lydian: ["1", "2", "3", "aug4", "5", "6", "7"],
+  Mixolydian: ["1", "2", "3", "4", "5", "6", "min7"],
+  Aeolian: ["1", "2", "min3", "4", "5", "min6", "min7"],
+  Minor: ["1", "2", "min3", "4", "5", "min6", "min7"],
+  Locrian: ["1", "min2", "min3", "4", "dim5", "min6", "min7"]
 };
 
 const resolveModeKey = (modeName?: string | null): string | null => {
@@ -253,6 +295,45 @@ const resolveModeKey = (modeName?: string | null): string | null => {
   const canonical =
     normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase();
   return MODE_INTERVALS[canonical] ? canonical : null;
+};
+
+const getModeDegreeLabels = (modeKey: string, length: number): string[] => {
+  const normalized = resolveModeKey(modeKey) ?? modeKey;
+  const explicit = MODE_DEGREE_LABELS[normalized];
+  if (explicit && explicit.length >= length) {
+    return explicit.slice(0, length);
+  }
+
+  const majorDegrees = ["1", "2", "3", "4", "5", "6", "7"];
+  const intervals = MODE_INTERVALS[normalized] ?? MODE_INTERVALS.Ionian;
+  const majorIntervals = MODE_INTERVALS.Ionian;
+
+  return intervals.slice(0, length).map((interval, idx) => {
+    const base = majorDegrees[idx] ?? `${idx + 1}`;
+    const diff = interval - (majorIntervals[idx] ?? interval);
+    if (diff === -1) {
+      if (base === "3" || base === "6" || base === "7") {
+        return `min${base}`;
+      }
+      return `♭${base}`;
+    }
+    if (diff === 1) {
+      if (base === "4") {
+        return `aug${base}`;
+      }
+      return `♯${base}`;
+    }
+    return base;
+  });
+};
+
+const formatPitchClassLabel = (pitchClass: number): string => {
+  const entries = ENHARMONIC_LABELS[normalisePitchClass(pitchClass)];
+  if (entries && entries.length > 0) {
+    return entries.join(",");
+  }
+  const fallback = CHROMATIC_NAMES[normalisePitchClass(pitchClass)];
+  return fallback ?? String(pitchClass);
 };
 
 const splitPitchAndOctave = (token: string): { pitch: string; octave?: number } => {
@@ -304,18 +385,40 @@ function App() {
   const [voiceLeading, setVoiceLeading] = useState<VoiceLeadingResponse | null>(null);
   const [voiceState, setVoiceState] = useState<AsyncState>("idle");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [selectedVoicingIndex, setSelectedVoicingIndex] = useState<number>(0);
   const [activeLoopIndex, setActiveLoopIndex] = useState<number | null>(null);
+
+  const [tuningMode, setTuningMode] = useState<"standard" | "optimal">("standard");
+  const [optimalTuningData, setOptimalTuningData] = useState<OptimalTuningResponse | null>(null);
+  const [optimalState, setOptimalState] = useState<AsyncState>("idle");
+  const [optimalError, setOptimalError] = useState<string | null>(null);
+  const [stackWeightInput, setStackWeightInput] = useState<string>("1");
+  const [scaleWeightInput, setScaleWeightInput] = useState<string>("0");
+  const [chordColorModes, setChordColorModes] = useState<Record<number, "positions" | "chromatic">>({});
+  const [scaleRenderMode, setScaleRenderMode] = useState<"analyzed" | "custom">("analyzed");
+  const [customScaleMode, setCustomScaleMode] = useState<string>("Ionian");
+  const [customScaleTonic, setCustomScaleTonic] = useState<number>(0);
+  const [customScaleTransposeInput, setCustomScaleTransposeInput] = useState<string>("0");
+  const [inputSource, setInputSource] = useState<"tonnetz" | "musicxml">("tonnetz");
 
   const scaleCacheRef = useRef<Map<string, ScaleNotesResponsePayload>>(new Map());
   const [, forceScaleCacheUpdate] = useState(0);
 
   const analysisAbortRef = useRef<AbortController | null>(null);
   const voiceAbortRef = useRef<AbortController | null>(null);
+  const optimalAbortRef = useRef<AbortController | null>(null);
 
   const handleRecordedStack = useCallback(
-    ({ chords, progression }: { chords: RecordedChord[]; progression: number[][] }) => {
+    ({
+      chords,
+      progression: recordedProgression
+    }: {
+      chords: RecordedChord[];
+      progression: number[][];
+      baseProgression?: number[][];
+    }) => {
       setRecordedChords(chords);
-      setProgression(progression);
+      setProgression(recordedProgression);
     },
     []
   );
@@ -329,6 +432,20 @@ function App() {
 
   const progressionSignature = useMemo(() => JSON.stringify(progression), [progression]);
   const tuningSignature = useMemo(() => JSON.stringify(selectedTuning.strings), [selectedTuning]);
+  const normalizedWeights = useMemo(() => {
+    const stackRaw = Number.parseFloat(stackWeightInput);
+    const scaleRaw = Number.parseFloat(scaleWeightInput);
+    const stack = Number.isFinite(stackRaw) ? Math.max(0, stackRaw) : 0;
+    const scale = Number.isFinite(scaleRaw) ? Math.max(0, scaleRaw) : 0;
+    const total = stack + scale;
+    if (total > 0) {
+      return {
+        stack: stack / total,
+        scale: scale / total
+      };
+    }
+    return { stack: 1, scale: 0 };
+  }, [stackWeightInput, scaleWeightInput]);
 
   const analysisSteps = useMemo(() => {
     if (!analysis?.steps) {
@@ -337,12 +454,58 @@ function App() {
     return [...analysis.steps].sort((left, right) => left.index - right.index);
   }, [analysis]);
 
-  const voiceLeadingSteps = useMemo(() => {
-    if (!voiceLeading?.steps) {
+  const voiceLeadingCandidates = useMemo<VoiceLeadingCandidate[]>(() => {
+    if (!voiceLeading) {
       return [];
     }
-    return [...voiceLeading.steps].sort((left, right) => left.index - right.index);
+    if (Array.isArray(voiceLeading.candidates) && voiceLeading.candidates.length > 0) {
+      return voiceLeading.candidates
+        .map((candidate) => ({
+          index: candidate.index,
+          totalCost: candidate.totalCost,
+          steps: [...candidate.steps].sort((left, right) => left.index - right.index)
+        }))
+        .sort((left, right) => left.index - right.index);
+    }
+    if (Array.isArray(voiceLeading.steps) && voiceLeading.steps.length > 0) {
+      return [
+        {
+          index: 0,
+          totalCost: voiceLeading.totalCost ?? 0,
+          steps: [...voiceLeading.steps].sort((left, right) => left.index - right.index)
+        }
+      ];
+    }
+    return [];
   }, [voiceLeading]);
+
+  const activeVoiceLeading = useMemo<VoiceLeadingCandidate | null>(() => {
+    if (voiceLeadingCandidates.length === 0) {
+      return null;
+    }
+    const match = voiceLeadingCandidates.find((candidate) => candidate.index === selectedVoicingIndex);
+    return match ?? voiceLeadingCandidates[0] ?? null;
+  }, [selectedVoicingIndex, voiceLeadingCandidates]);
+
+  useEffect(() => {
+    if (voiceLeadingCandidates.length === 0) {
+      if (selectedVoicingIndex !== 0) {
+        setSelectedVoicingIndex(0);
+      }
+      return;
+    }
+    const hasCandidate = voiceLeadingCandidates.some((candidate) => candidate.index === selectedVoicingIndex);
+    if (!hasCandidate) {
+      setSelectedVoicingIndex(voiceLeadingCandidates[0]!.index);
+    }
+  }, [voiceLeadingCandidates, selectedVoicingIndex]);
+
+  const voiceLeadingSteps = useMemo(() => {
+    if (!activeVoiceLeading) {
+      return [];
+    }
+    return activeVoiceLeading.steps;
+  }, [activeVoiceLeading]);
 
   useEffect(() => {
     if (isRecording) {
@@ -437,7 +600,8 @@ function App() {
       body: JSON.stringify({
         tuning: serializedTuning,
         progression,
-        maxCandidates: 12
+        maxCandidates: 12,
+        maxPaths: MAX_VOICING_PATHS
       }),
       signal: controller.signal
     })
@@ -465,6 +629,89 @@ function App() {
       });
     return () => controller.abort();
   }, [progressionSignature, tuningSignature, serverUrl, isRecording, selectedTuning]);
+
+  useEffect(() => {
+    if (isRecording || tuningMode !== "optimal") {
+      return;
+    }
+    const trimmedServer = serverUrl.trim();
+    if (progression.length === 0) {
+      optimalAbortRef.current?.abort();
+      setOptimalTuningData(null);
+      setOptimalState("idle");
+      setOptimalError(null);
+      return;
+    }
+    if (!trimmedServer) {
+      setOptimalTuningData(null);
+      setOptimalState("error");
+      setOptimalError("Server URL is required to compute optimal tuning.");
+      return;
+    }
+
+    const controller = new AbortController();
+    optimalAbortRef.current?.abort();
+    optimalAbortRef.current = controller;
+    setOptimalState("loading");
+    setOptimalError(null);
+
+    const endpoint = `${normaliseUrl(trimmedServer)}/fretboard/optimal-tuning`;
+    // Map existing tuning format to what the server expects for baseTuning
+    const baseTuning = selectedTuning.strings.map((s) => {
+      const { pitch, octave } = splitPitchAndOctave(s);
+      return { note: pitch, octave };
+    });
+
+    fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        preset,
+        progression,
+        baseTuning,
+        k: 12,
+        stackWeight: normalizedWeights.stack,
+        scaleWeight: normalizedWeights.scale
+      }),
+      signal: controller.signal
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          const message =
+            (detail && typeof detail.error === "string" && detail.error) ||
+            `${response.status} ${response.statusText}`;
+          throw new Error(message);
+        }
+        return (await response.json()) as OptimalTuningResponse;
+      })
+      .then((data) => {
+        setOptimalTuningData(data);
+        setOptimalState("success");
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setOptimalTuningData(null);
+        setOptimalState("error");
+        setOptimalError(error instanceof Error ? error.message : "Unable to compute optimal tuning.");
+      });
+
+    return () => controller.abort();
+  }, [
+    tuningMode,
+    progressionSignature,
+    tuningSignature, // If base tuning changes, we might want to re-optimize
+    serverUrl,
+    isRecording,
+    preset,
+    selectedTuning,
+    normalizedWeights.stack,
+    normalizedWeights.scale
+  ]);
 
   useEffect(() => {
     if (isRecording) {
@@ -524,21 +771,46 @@ function App() {
   }, [analysisSteps, serverUrl, isRecording, forceScaleCacheUpdate]);
 
   const combinedRows = useMemo(() => {
+    const frettings =
+      tuningMode === "optimal" ? optimalTuningData?.frettings ?? [] : voiceLeadingSteps;
+
     const length = Math.max(
       progression.length,
       analysisSteps.length,
-      voiceLeadingSteps.length,
+      frettings.length,
       recordedChords.length
     );
-    return Array.from({ length }, (_, index) => ({
+  return Array.from({ length }, (_, index) => ({
       analysis: analysisSteps[index] ?? null,
-      voice: voiceLeadingSteps[index] ?? null,
+      voice: frettings[index] ?? null,
       recorded: recordedChords[index] ?? null,
-      pitchClasses: progression[index] ?? []
+      pitchClasses: progression[index] ?? [],
+      chordColorMode: chordColorModes[index] ?? "positions"
     }));
-  }, [analysisSteps, voiceLeadingSteps, progression, recordedChords]);
+  }, [
+    analysisSteps,
+    voiceLeadingSteps,
+    progression,
+    recordedChords,
+    tuningMode,
+    optimalTuningData,
+    chordColorModes,
+    scaleRenderMode,
+    customScaleMode,
+    customScaleTonic,
+    customScaleTransposeInput
+  ]);
 
   const showResults = progression.length > 0 && !isRecording;
+
+  const currentTuning = useMemo(() => {
+    if (tuningMode === "optimal" && optimalTuningData) {
+      return optimalTuningData.tuning.map((t) => `${t.note}${t.octave ?? 2}`);
+    }
+    return selectedTuning.strings;
+  }, [tuningMode, optimalTuningData, selectedTuning]);
+
+  const showVoicingSelector = tuningMode === "standard" && voiceLeadingCandidates.length > 1;
 
   return (
     <div className="integrated-app">
@@ -558,29 +830,161 @@ function App() {
               spellCheck={false}
             />
           </label>
-          <label className="integrated-control">
-            <span>Analysis Preset</span>
-            <select value={preset} onChange={(event) => setPreset(event.target.value as AnalysisPreset)}>
-              {PRESET_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="integrated-control">
-            <span>Instrument Tuning</span>
-            <select value={selectedTuningId} onChange={(event) => setSelectedTuningId(event.target.value)}>
-              {TUNING_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {inputSource === "tonnetz" && (
+            <>
+              <label className="integrated-control">
+                <span>Analysis Preset</span>
+                <select value={preset} onChange={(event) => setPreset(event.target.value as AnalysisPreset)}>
+                  {PRESET_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="integrated-control">
+                <span>Instrument Tuning</span>
+                <select value={selectedTuningId} onChange={(event) => setSelectedTuningId(event.target.value)}>
+                  {TUNING_OPTIONS.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="integrated-control integrated-control--toggle">
+                <span>Mode</span>
+                <div className="toggle-group">
+                  <button
+                    type="button"
+                    className={tuningMode === "standard" ? "active" : ""}
+                    onClick={() => setTuningMode("standard")}
+                  >
+                    Standard
+                  </button>
+                  <button
+                    type="button"
+                    className={tuningMode === "optimal" ? "active" : ""}
+                    onClick={() => setTuningMode("optimal")}
+                  >
+                    Optimal
+                  </button>
+                </div>
+              </div>
+              <label className="integrated-control">
+                <span>Scale Display</span>
+                <select
+                  value={scaleRenderMode}
+                  onChange={(event) => setScaleRenderMode(event.target.value as "analyzed" | "custom")}
+                >
+                  <option value="analyzed">Analyzed Scale</option>
+                  <option value="custom">Custom Scale</option>
+                </select>
+              </label>
+            </>
+          )}
+          {inputSource === "tonnetz" && scaleRenderMode === "custom" && (
+            <div className="integrated-control integrated-control--scale">
+              <span>Custom Scale Settings</span>
+              <div className="scale-inputs">
+                <label>
+                  Mode
+                  <select
+                    value={customScaleMode}
+                    onChange={(event) => setCustomScaleMode(event.target.value)}
+                  >
+                    {Object.keys(MODE_INTERVALS).map((modeKey) => (
+                      <option key={modeKey} value={modeKey}>
+                        {modeKey}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Tonic
+                  <select
+                    value={customScaleTonic}
+                    onChange={(event) =>
+                      setCustomScaleTonic(Number.parseInt(event.target.value, 10) || 0)
+                    }
+                  >
+                    {CHROMATIC_NAMES.map((_, index) => {
+                      const label = formatPitchClassLabel(index);
+                      return (
+                        <option key={`tonic-${index}`} value={index}>
+                          {label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                <label>
+                  Transpose
+                  <input
+                    type="number"
+                    step="1"
+                    value={customScaleTransposeInput}
+                    onChange={(event) => setCustomScaleTransposeInput(event.target.value)}
+                    inputMode="numeric"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+          {inputSource === "tonnetz" && tuningMode === "optimal" && (
+            <div className="integrated-control integrated-control--weights">
+              <span>Optimal Tuning Weights</span>
+              <div className="weight-inputs">
+                <label>
+                  Stack
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.1"
+                    value={stackWeightInput}
+                    onChange={(event) => setStackWeightInput(event.target.value)}
+                    inputMode="decimal"
+                  />
+                </label>
+                <label>
+                  Scale
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.1"
+                    value={scaleWeightInput}
+                    onChange={(event) => setScaleWeightInput(event.target.value)}
+                    inputMode="decimal"
+                  />
+                </label>
+              </div>
+              <small>
+                Normalized: {normalizedWeights.stack.toFixed(2)} / {normalizedWeights.scale.toFixed(2)}
+              </small>
+            </div>
+          )}
         </div>
       </header>
-      <div className="integrated-body">
+      <div className="input-source-tabs">
+        <button
+          type="button"
+          className={inputSource === "tonnetz" ? "tab-button active" : "tab-button"}
+          onClick={() => setInputSource("tonnetz")}
+        >
+          Tonnetz &amp; Manual
+        </button>
+        <button
+          type="button"
+          className={inputSource === "musicxml" ? "tab-button active" : "tab-button"}
+          onClick={() => setInputSource("musicxml")}
+        >
+          MusicXML Query
+        </button>
+      </div>
+      {inputSource === "musicxml" ? (
+        <MusicXmlExplorer serverUrl={serverUrl} onServerUrlChange={setServerUrl} />
+      ) : (
+        <div className="integrated-body">
         <section className="integrated-column integrated-column--left">
           <TonnetzWidget
             serverUrl={serverUrl}
@@ -601,7 +1005,7 @@ function App() {
                   <strong>Most recent:</strong>{" "}
                   {recordedChords.length > 0
                     ? (recordedChords[recordedChords.length - 1]?.noteNames ?? []).join(", ") ||
-                      (recordedChords[recordedChords.length - 1]?.pitchClassNames ?? []).join(" ")
+                    (recordedChords[recordedChords.length - 1]?.pitchClassNames ?? []).join(" ")
                     : "—"}
                 </div>
               </div>
@@ -616,27 +1020,86 @@ function App() {
                 <p>Harmonic context and instrument layouts for each captured chord.</p>
               </div>
               <div className="results-meta">
-                <span>{selectedTuning.strings.join(" • ")}</span>
+                <span>{currentTuning.join(" • ")}</span>
+                {showVoicingSelector && (
+                  <label className="voicing-selector" htmlFor="voicing-set">
+                    <span>Voicing Set</span>
+                    <select
+                      id="voicing-set"
+                      value={selectedVoicingIndex}
+                      onChange={(event) => {
+                        const next = Number.parseInt(event.target.value, 10);
+                        setSelectedVoicingIndex(Number.isNaN(next) ? 0 : next);
+                      }}
+                    >
+                      {voiceLeadingCandidates.map((candidate, optionIdx) => (
+                        <option key={candidate.index} value={candidate.index}>
+                          {`Option ${optionIdx + 1} — cost ${candidate.totalCost}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
             </div>
             {analysisState === "loading" && <div className="status info">Analyzing recorded stack…</div>}
             {analysisState === "error" && analysisError && <div className="status error">{analysisError}</div>}
-            {voiceState === "loading" && <div className="status info">Computing voice-leading layouts…</div>}
-            {voiceState === "error" && voiceError && <div className="status error">{voiceError}</div>}
+
+            {tuningMode === "standard" && voiceState === "loading" && (
+              <div className="status info">Computing voice-leading layouts…</div>
+            )}
+            {tuningMode === "standard" && voiceState === "error" && voiceError && (
+              <div className="status error">{voiceError}</div>
+            )}
+
+            {tuningMode === "optimal" && optimalState === "loading" && (
+              <div className="status info">Computing optimal tuning…</div>
+            )}
+            {tuningMode === "optimal" && optimalState === "error" && optimalError && (
+              <div className="status error">{optimalError}</div>
+            )}
+
             <div className="progression-grid">
               {combinedRows.map((row, index) => {
                 const analysisStep = row.analysis;
                 const voiceStep = row.voice;
                 const recorded = row.recorded;
+                const chordColorMode = row.chordColorMode ?? "positions";
                 const chordLabel =
                   analysisStep?.pitchClassNames?.join(" ") ||
                   recorded?.noteNames?.join(", ") ||
                   recorded?.pitchClassNames?.join(" ") ||
-                  row.pitchClasses.map((pc) => CHROMATIC_NAMES[normalisePitchClass(pc)] ?? String(pc)).join(" ");
+                  row.pitchClasses.map((pc) => formatPitchClassLabel(pc)).join(" ");
 
                 const overlays: FretboardOverlaySet[] = [];
 
-                if (analysisStep) {
+                let scalePitchClasses: number[] = [];
+                let scalePitchClassNames: string[] = [];
+                let degreeLabels: string[] = [];
+                let scaleLabel: string | undefined;
+                let scaleRootName: string | undefined;
+                let scaleDeviationPitchClasses: number[] = [];
+                let scaleDeviationNames: string[] = [];
+
+                if (scaleRenderMode === "custom") {
+                  const resolvedModeKey =
+                    resolveModeKey(customScaleMode) ?? customScaleMode ?? "Ionian";
+                  const transposeValue = Number.parseInt(customScaleTransposeInput, 10);
+                  const transpose = Number.isFinite(transposeValue) ? transposeValue : 0;
+                  const tonicPitchClass = normalisePitchClass(customScaleTonic + transpose);
+                  const intervals = MODE_INTERVALS[resolvedModeKey] ?? MODE_INTERVALS.Ionian;
+                  scalePitchClasses = Array.from(
+                    new Set(
+                      intervals.map((interval) => normalisePitchClass(tonicPitchClass + interval))
+                    )
+                  );
+                  scalePitchClassNames = scalePitchClasses.map((pc) => formatPitchClassLabel(pc));
+                  scaleRootName = formatPitchClassLabel(tonicPitchClass);
+                  scaleLabel = `${scaleRootName ?? "Scale"} ${resolvedModeKey}`;
+                  degreeLabels = getModeDegreeLabels(resolvedModeKey, scalePitchClasses.length);
+                  scaleDeviationPitchClasses = [];
+                  scaleDeviationNames = [];
+                } else if (analysisStep) {
                   const modeName = analysisStep.mode;
                   const tonicValue = analysisStep.tonality;
                   const resolvedModeKey = resolveModeKey(modeName);
@@ -665,18 +1128,18 @@ function App() {
                   const scalePitchClassesRaw = Array.isArray(analysisStep.scalePitchClasses)
                     ? analysisStep.scalePitchClasses.map((value) => normalisePitchClass(Number(value)))
                     : undefined;
-                  const scalePitchClasses =
-                    scalePitchClassesRaw && scalePitchClassesRaw.length > 0
-                      ? scalePitchClassesRaw
-                      : computedScalePitchClasses && computedScalePitchClasses.length > 0
-                        ? computedScalePitchClasses
+                  scalePitchClasses =
+                    computedScalePitchClasses && computedScalePitchClasses.length > 0
+                      ? computedScalePitchClasses
+                      : scalePitchClassesRaw && scalePitchClassesRaw.length > 0
+                        ? scalePitchClassesRaw
                         : cachedScaleNumbers;
 
                   const fallbackScaleNames =
                     scalePitchClasses.length > 0
-                      ? scalePitchClasses.map((pc) => CHROMATIC_NAMES[pc] ?? String(pc))
+                      ? scalePitchClasses.map((pc) => formatPitchClassLabel(pc))
                       : [];
-                  const scalePitchClassNames =
+                  scalePitchClassNames =
                     analysisStep.scalePitchClassNames && analysisStep.scalePitchClassNames.length > 0
                       ? analysisStep.scalePitchClassNames
                       : fallbackScaleNames.length > 0
@@ -686,83 +1149,137 @@ function App() {
                   const deviationRaw = Array.isArray(analysisStep.scaleDeviationPitchClasses)
                     ? analysisStep.scaleDeviationPitchClasses.map((value) => normalisePitchClass(Number(value)))
                     : cachedScaleInfo?.diffPitchClasses
-                    ? cachedScaleInfo.diffPitchClasses.map((value) => normalisePitchClass(Number(value)))
-                    : [];
-                  const scaleDeviationPitchClasses = Array.from(new Set(deviationRaw)).sort(
+                      ? cachedScaleInfo.diffPitchClasses.map((value) => normalisePitchClass(Number(value)))
+                      : [];
+                  scaleDeviationPitchClasses = Array.from(new Set(deviationRaw)).sort(
                     (a, b) => a - b
                   );
-                  const scaleDeviationNames =
+                  scaleDeviationNames =
                     analysisStep.scaleDeviationPitchClassNames &&
-                    analysisStep.scaleDeviationPitchClassNames.length > 0
+                      analysisStep.scaleDeviationPitchClassNames.length > 0
                       ? analysisStep.scaleDeviationPitchClassNames
                       : cachedScaleInfo?.diffPitchClassNames && cachedScaleInfo.diffPitchClassNames.length > 0
                         ? cachedScaleInfo.diffPitchClassNames
-                        : scaleDeviationPitchClasses.map((pc) => CHROMATIC_NAMES[pc] ?? String(pc));
+                        : scaleDeviationPitchClasses.map((pc) => formatPitchClassLabel(pc));
 
-                  let resolvedRoot: string | undefined;
                   if (tonicPitchClass !== null && scalePitchClasses.length > 0) {
                     const idx = scalePitchClasses.findIndex((value) => value === tonicPitchClass);
                     if (idx >= 0 && scalePitchClassNames[idx]) {
-                      resolvedRoot = scalePitchClassNames[idx];
+                      scaleRootName = scalePitchClassNames[idx];
                     }
                   }
-                  if (!resolvedRoot && scalePitchClassNames.length > 0) {
-                    resolvedRoot = scalePitchClassNames[0];
+                  if (!scaleRootName && scalePitchClassNames.length > 0) {
+                    scaleRootName = scalePitchClassNames[0];
                   }
-                  if (!resolvedRoot && scaleNotes.length > 0) {
-                    resolvedRoot = scaleNotes[0];
+                  if (!scaleRootName && scaleNotes.length > 0) {
+                    scaleRootName = scaleNotes[0];
                   }
 
-                  const scaleLabel =
-                    resolvedRoot && analysisStep.mode
-                      ? `${resolvedRoot} ${analysisStep.mode}`
+                  scaleLabel =
+                    scaleRootName && analysisStep.mode
+                      ? `${scaleRootName} ${analysisStep.mode}`
                       : analysisStep.key || analysisStep.mode || "Scale";
 
-                  if (scalePitchClassNames.length > 0) {
-                    overlays.push({
-                      id: `scale-${index}`,
-                      notes: scalePitchClassNames,
-                      label: scaleLabel,
-                      scaleMode: analysisStep.mode ?? undefined,
-                      scaleRoot: resolvedRoot,
-                      pitchClassNumbers: scalePitchClasses
-                    });
-                  }
-
-                  if (scaleDeviationPitchClasses.length > 0) {
-                    overlays.push({
-                      id: `scale-diff-${index}`,
-                      notes: scaleDeviationNames,
-                      color: "transparent",
-                      pitchClassNumbers: scaleDeviationPitchClasses,
-                      useOutline: true,
-                      outlineColor: DEFAULT_SCALE_DIFF_OUTLINE_COLOR,
-                      strokeWidth: DEFAULT_SCALE_DIFF_STROKE_WIDTH,
-                      scaleMode: analysisStep.mode ?? undefined,
-                      scaleRoot: resolvedRoot
-                    });
-                  }
+                  const degreeModeKey = resolvedModeKey ?? "Ionian";
+                  const backendDegreeLabels =
+                    Array.isArray(analysisStep.scaleDegreeLabels) &&
+                    analysisStep.scaleDegreeLabels.length === scalePitchClasses.length
+                      ? analysisStep.scaleDegreeLabels
+                      : undefined;
+                  degreeLabels =
+                    backendDegreeLabels ??
+                    getModeDegreeLabels(degreeModeKey, scalePitchClasses.length);
                 }
 
-                if (voiceStep?.positions?.length) {
+                if (scalePitchClassNames.length > 0) {
                   overlays.push({
-                    id: `chord-${index}`,
-                    positions: voiceStep.positions,
-                    color: DEFAULT_CHORD_COLOR,
-                    label: "Chord"
+                    id: `scale-${index}`,
+                    notes: scalePitchClassNames,
+                    label: scaleLabel,
+                    scaleMode: scaleRenderMode === "custom" ? customScaleMode : analysisStep?.mode ?? undefined,
+                    scaleRoot: scaleRootName,
+                    pitchClassNumbers: scalePitchClasses,
+                    degreeLabels
                   });
                 }
 
+                if (scaleDeviationPitchClasses.length > 0) {
+                  overlays.push({
+                    id: `scale-diff-${index}`,
+                    notes: scaleDeviationNames,
+                    color: "transparent",
+                    pitchClassNumbers: scaleDeviationPitchClasses,
+                    useOutline: true,
+                    outlineColor: DEFAULT_SCALE_DIFF_OUTLINE_COLOR,
+                    strokeWidth: DEFAULT_SCALE_DIFF_STROKE_WIDTH,
+                    scaleMode: analysisStep?.mode ?? undefined,
+                    scaleRoot: scaleRootName
+                  });
+                }
+
+                const setChordModeForRow = (mode: "positions" | "chromatic") =>
+                  setChordColorModes((prev) => {
+                    if (mode === "positions") {
+                      if (prev[index] === undefined) {
+                        return prev;
+                      }
+                      const { [index]: _, ...rest } = prev;
+                      return rest;
+                    }
+                    if (prev[index] === mode) {
+                      return prev;
+                    }
+                    return { ...prev, [index]: mode };
+                  });
+
+                if (voiceStep?.positions?.length) {
+                  const chordPitchClasses = Array.isArray(voiceStep.pitchClasses)
+                    ? Array.from(
+                        new Set(
+                          voiceStep.pitchClasses.map((value) => normalisePitchClass(Number(value)))
+                        )
+                      ).sort((a, b) => a - b)
+                    : [];
+
+                  if (chordColorMode === "chromatic" && chordPitchClasses.length > 0) {
+                    overlays.push({
+                      id: `chord-pitch-${index}`,
+                      pitchClassNumbers: chordPitchClasses,
+                      label: "Chord",
+                      categorical: true
+                    });
+                    overlays.push({
+                      id: `chord-positions-${index}`,
+                      positions: voiceStep.positions,
+                      color: "transparent",
+                      label: "Fingering",
+                      useOutline: true,
+                      outlineColor: DEFAULT_CHORD_COLOR,
+                      strokeWidth: 2
+                    });
+                  } else if (voiceStep.positions.length) {
+                    overlays.push({
+                      id: `chord-${index}`,
+                      positions: voiceStep.positions,
+                      color: DEFAULT_CHORD_COLOR,
+                      label: "Chord"
+                    });
+                  }
+                }
+
                 let diagramContent: JSX.Element;
+                const isLoading =
+                  tuningMode === "optimal" ? optimalState === "loading" : voiceState === "loading";
+
                 if (overlays.length > 0) {
                   diagramContent = (
                     <FretboardOverlayDiagram
-                      tuning={selectedTuning.strings}
+                      tuning={currentTuning}
                       overlays={overlays}
                       serverUrl={serverUrl}
                     />
                   );
-                } else if (voiceState === "loading") {
+                } else if (isLoading) {
                   diagramContent = <div className="status info">Preparing fretboard layout…</div>;
                 } else {
                   diagramContent = <div className="status">No fretboard voicing returned for this chord.</div>;
@@ -817,6 +1334,27 @@ function App() {
                         ))}
                       </dl>
                     </div>
+                    {voiceStep?.positions?.length ? (
+                      <div className="fretboard-controls">
+                        <span>Chord Rendering</span>
+                        <div className="toggle-group">
+                          <button
+                            type="button"
+                            className={chordColorMode === "positions" ? "active" : ""}
+                            onClick={() => setChordModeForRow("positions")}
+                          >
+                            Fingering
+                          </button>
+                          <button
+                            type="button"
+                            className={chordColorMode === "chromatic" ? "active" : ""}
+                            onClick={() => setChordModeForRow("chromatic")}
+                          >
+                            Chromatic
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="progression-row-diagram">{diagramContent}</div>
                   </div>
                 );
@@ -824,7 +1362,8 @@ function App() {
             </div>
           </section>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

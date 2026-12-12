@@ -90,6 +90,14 @@ transposeSet (AffineSymmetry t n) = Set.map (\s' -> t + (s' * n))
 transposition :: (Num b) => b -> AffineSymmetry b
 transposition t = AffineSymmetry t 1
 
+transposeChromatic :: Chromatic -> AffineSymmetry (Mod 12) -> Chromatic
+transposeChromatic pitch (AffineSymmetry shift scaleFactor) =
+  let base :: Mod 12
+      base = toLocalInterpretation pitch
+      newPitch :: Mod 12
+      newPitch = shift + (base * scaleFactor)
+   in toLocalInterpretation newPitch
+
 class (Bounded (Rep f), Representable f) => IsScale f where
   succMode :: f a -> f a
   predMode :: f a -> f a

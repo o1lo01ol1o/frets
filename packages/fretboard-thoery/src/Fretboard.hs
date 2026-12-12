@@ -26,6 +26,7 @@ module Fretboard
     knownTuning,
     KnownGuitarTunings (..),
     optimizeFrettings,
+    optimizeFrettingPaths,
     chromaticsFromFretting,
     occurrencesForPitchClasses,
     FretboardNoteOccurrence (..),
@@ -48,7 +49,7 @@ module Fretboard
   )
 where
 
-import Chord (chromaticsToChords, showChordName, transposeChromatic)
+import Chord (chromaticsToChords, showChordName)
 import Control.Monad (replicateM)
 import Control.Parallel.Strategies (NFData, parMap, rdeepseq)
 import Data.Biapplicative (Bifunctor (..))
@@ -79,6 +80,7 @@ import Modulation
     cDorian,
     cIonian,
     cMixolydian,
+    transposeChromatic,
     transpose,
     transposeFunctor,
     transposition,
@@ -136,9 +138,15 @@ data PathCost = PathCost
   }
   deriving (Eq, Show, Ord)
 
+data PathLink = PathLink
+  { plCandidate :: !Int,
+    plVariant :: !Int
+  }
+  deriving (Eq, Show)
+
 data PathEntry = PathEntry
-  { peCost :: !(Maybe PathCost),
-    pePrev :: !(Maybe Int),
+  { peCost :: !PathCost,
+    pePrev :: !(Maybe PathLink),
     peFretting :: !Fretting
   }
 
@@ -629,19 +637,27 @@ fingerSymbol Pinky = "4"
 -- | Optimizes frettings for a given list of sets of chromatics (chords) in a progression
 optimizeFrettings :: Int -> Fretboard -> [Set Chromatic] -> [Fretting]
 optimizeFrettings k tuning chromaticSets =
-  case candidateVectors of
+  case optimizeFrettingPaths k 1 tuning chromaticSets of
+    best : _ -> best
     [] -> []
-    firstVec : restVecs
-      | any V.null (firstVec : restVecs) -> []
-      | otherwise ->
-          let initialLayer = V.map toInitialEntry firstVec
-              layers = scanl buildNext initialLayer restVecs
-              finalLayer = last layers
-           in case bestFinalIndex finalLayer of
-                Nothing -> []
-                Just bestIdx ->
-                  let frettingsRev = reconstructPath (reverse layers) bestIdx
-                   in reverse frettingsRev
+
+optimizeFrettingPaths :: Int -> Int -> Fretboard -> [Set Chromatic] -> [[Fretting]]
+optimizeFrettingPaths k pathLimit tuning chromaticSets
+  | pathLimit <= 0 = []
+  | otherwise =
+      case candidateVectors of
+        [] -> []
+        firstVec : restVecs
+          | any V.null (firstVec : restVecs) -> []
+          | otherwise ->
+              let initialLayer = V.map (V.singleton . toInitialEntry) firstVec
+                  layers = scanl buildNext initialLayer restVecs
+                  finalLayer = last layers
+                  finalChoices = gatherFinalChoices finalLayer
+               in take pathLimit $
+                    [ reconstruct layers idx variantIdx
+                      | (idx, variantIdx, _) <- finalChoices
+                    ]
   where
     candidateVectors =
       parMap
@@ -656,81 +672,82 @@ optimizeFrettings k tuning chromaticSets =
     toInitialEntry (score, fretting) =
       PathEntry
         { peCost =
-            Just
-              PathCost
-                { pcTransitions = 0,
-                  pcBase = fromIntegral score
-                },
+            PathCost
+              { pcTransitions = 0,
+                pcBase = fromIntegral score
+              },
           pePrev = Nothing,
           peFretting = fretting
         }
 
-    buildNext :: V.Vector PathEntry -> V.Vector (Word8, Fretting) -> V.Vector PathEntry
-    buildNext prevVec currentVec =
+    buildNext ::
+      V.Vector (V.Vector PathEntry) ->
+      V.Vector (Word8, Fretting) ->
+      V.Vector (V.Vector PathEntry)
+    buildNext prevLayer currentVec =
       V.imap
-        ( \idx (score, currentFretting) ->
+        ( \candidateIdx (score, currentFretting) ->
             let baseCost = fromIntegral score
                 options =
-                  [ ( PathCost
-                        { pcTransitions = pcTransitions prevCost + dist,
-                          pcBase = pcBase prevCost + baseCost
-                        },
-                      prevIdx
+                  [ ( compareCost,
+                      PathEntry
+                        { peCost = finalCost,
+                          pePrev = Just (PathLink prevIdx prevVariantIdx),
+                          peFretting = currentFretting
+                        }
                     )
-                    | (prevIdx, prevEntry) <- zip [0 ..] (V.toList prevVec),
-                      Just prevCost <- [peCost prevEntry],
+                    | (prevIdx, prevEntries) <- zip [0 ..] (V.toList prevLayer),
+                      (prevVariantIdx, prevEntry) <- zip [0 ..] (V.toList prevEntries),
+                      let prevCost = peCost prevEntry,
                       let prevFretting = peFretting prevEntry,
                       Just distWord <- [frettingDistance prevFretting currentFretting],
-                      let dist = fromIntegral distWord
+                      let dist = fromIntegral distWord,
+                      let compareCost =
+                            PathCost
+                              { pcTransitions = pcTransitions prevCost + dist,
+                                pcBase = pcBase prevCost + baseCost
+                              },
+                      let finalCost =
+                            compareCost
+                              { pcBase = pcBase compareCost + baseCost
+                              }
                   ]
-             in case options of
-                  [] ->
-                    PathEntry
-                      { peCost = Nothing,
-                        pePrev = Nothing,
-                        peFretting = currentFretting
-                      }
-                  _ ->
-                    let (bestTransition, bestPrevIdx) =
-                          minimumBy (comparing fst) options
-                        bestCost =
-                          bestTransition
-                            { pcBase = pcBase bestTransition + baseCost
-                            }
-                     in PathEntry
-                          { peCost = Just bestCost,
-                            pePrev = Just bestPrevIdx,
-                            peFretting = currentFretting
-                          }
+                sorted =
+                  take pathLimit $
+                    sortBy (comparing fst) options
+             in V.fromList (fmap snd sorted)
         )
         currentVec
 
-    bestFinalIndex :: V.Vector PathEntry -> Maybe Int
-    bestFinalIndex vec =
-      fmap fst $
-        V.ifoldl'
-          ( \acc idx entry ->
-              case peCost entry of
-                Nothing -> acc
-                Just entryCost ->
-                  case acc of
-                    Nothing -> Just (idx, entryCost)
-                    Just (_, bestCost)
-                      | entryCost < bestCost -> Just (idx, entryCost)
-                      | otherwise -> acc
-          )
-          Nothing
-          vec
+    gatherFinalChoices ::
+      V.Vector (V.Vector PathEntry) ->
+      [(Int, Int, PathCost)]
+    gatherFinalChoices finalLayer =
+      sortBy
+        (comparing (\(_, _, cost) -> cost))
+        [ (idx, variantIdx, peCost entry)
+          | (idx, entries) <- zip [0 ..] (V.toList finalLayer),
+            (variantIdx, entry) <- zip [0 ..] (V.toList entries)
+        ]
 
-    reconstructPath :: [V.Vector PathEntry] -> Int -> [Fretting]
-    reconstructPath [] _ = []
-    reconstructPath (vec : rest) idx =
-      let entry = vec V.! idx
-       in peFretting entry
-            : case (pePrev entry, rest) of
-                (Just prevIdx, prevVec : prevRest) ->
-                  reconstructPath (prevVec : prevRest) prevIdx
-                _ -> []
+    reconstruct ::
+      [V.Vector (V.Vector PathEntry)] ->
+      Int ->
+      Int ->
+      [Fretting]
+    reconstruct layers idx variantIdx =
+      reverse $
+        go (length layers - 1) idx variantIdx
+      where
+        go :: Int -> Int -> Int -> [Fretting]
+        go step currentIdx currentVariant =
+          let layer = layers !! step
+              entry = (layer V.! currentIdx) V.! currentVariant
+              currentFretting = peFretting entry
+           in case pePrev entry of
+                Nothing -> [currentFretting]
+                Just (PathLink prevIdx prevVariant) ->
+                  currentFretting : go (step - 1) prevIdx prevVariant
 
 occurrencesForPitchClasses ::
   Fretboard ->

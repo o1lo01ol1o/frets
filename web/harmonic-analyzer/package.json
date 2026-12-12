@@ -11,9 +11,11 @@
   },
   "dependencies": {
     "@moonwave99/fretboard.js": "^0.2.13",
+    "@stringsync/musicxml": "0.3.0",
     "d3": "^7.9.0",
     "jzz": "1.8.6",
     "jzz-synth-tiny": "1.4.4",
+    "opensheetmusicdisplay": "^1.9.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.9.5"

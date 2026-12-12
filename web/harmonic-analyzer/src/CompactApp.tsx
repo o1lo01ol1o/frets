@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import TonnetzWidget from "./TonnetzWidget";
+import MusicXmlExplorer from "./MusicXmlExplorer";
 
 type PitchClassName = string;
 
@@ -18,6 +19,7 @@ type HarmonicStepResponse = {
   pitchClassNames: string[];
   scalePitchClasses?: number[];
   scalePitchClassNames?: string[];
+  scaleDegreeLabels?: string[];
   scaleDeviationPitchClasses?: number[];
   scaleDeviationPitchClassNames?: string[];
   mode: string;
@@ -134,17 +136,19 @@ const DEFAULT_SCALE_DIFF_OUTLINE_COLOR = "#FDE725";
 const DEFAULT_SCALE_DIFF_STROKE_WIDTH = 3;
 type SerializedTuningEntry = string | number | { pitch: string; octave?: number };
 
-const VIRIDIS_COLORS: readonly string[] = [
-  "#440154",
-  "#482878",
-  "#3E4A89",
-  "#31688E",
-  "#26828E",
-  "#1F9E89",
-  "#35B779",
-  "#6CCE59",
-  "#B4DD2C",
-  "#FDE725"
+const CATEGORICAL_COLORS: readonly string[] = [
+  "#e6194b",
+  "#3cb44b",
+  "#ffe119",
+  "#0082c8",
+  "#f58231",
+  "#911eb4",
+  "#46f0f0",
+  "#f032e6",
+  "#d2f53c",
+  "#fabebe",
+  "#008080",
+  "#aa6e28"
 ] as const;
 
 const normalizePitchClass = (value: number): number => ((value % 12) + 12) % 12;
@@ -164,6 +168,21 @@ const CHROMATIC_NAMES: readonly string[] = [
   "B"
 ] as const;
 
+const ENHARMONIC_LABELS: readonly string[][] = [
+  ["C", "B#"],
+  ["Db", "Cs"],
+  ["D"],
+  ["Eb", "Ds"],
+  ["E", "Fb"],
+  ["F", "E#"],
+  ["Gb", "Fs"],
+  ["G"],
+  ["Ab", "Gs"],
+  ["A"],
+  ["Bb", "As"],
+  ["B", "Cb"]
+] as const;
+
 const MODE_INTERVALS: Record<string, number[]> = {
   Ionian: [0, 2, 4, 5, 7, 9, 11],
   Major: [0, 2, 4, 5, 7, 9, 11],
@@ -174,6 +193,23 @@ const MODE_INTERVALS: Record<string, number[]> = {
   Aeolian: [0, 2, 3, 5, 7, 8, 10],
   Minor: [0, 2, 3, 5, 7, 8, 10],
   Locrian: [0, 1, 3, 5, 6, 8, 10]
+};
+
+const MODE_DEGREE_LABELS: Record<string, readonly string[]> = {
+  Ionian: ["1", "2", "3", "4", "5", "6", "7"],
+  Major: ["1", "2", "3", "4", "5", "6", "7"],
+  Dorian: ["1", "2", "min3", "4", "5", "6", "min7"],
+  Phrygian: ["1", "min2", "min3", "4", "5", "min6", "min7"],
+  Lydian: ["1", "2", "3", "aug4", "5", "6", "7"],
+  Mixolydian: ["1", "2", "3", "4", "5", "6", "min7"],
+  Aeolian: ["1", "2", "min3", "4", "5", "min6", "min7"],
+  Minor: ["1", "2", "min3", "4", "5", "min6", "min7"],
+  Locrian: ["1", "min2", "min3", "4", "dim5", "min6", "min7"]
+};
+
+const formatPitchClassLabel = (pitchClass: number): string => {
+  const names = ENHARMONIC_LABELS[normalizePitchClass(pitchClass)];
+  return names && names.length > 0 ? names.join(",") : String(pitchClass);
 };
 
 const resolveModeKey = (modeName?: string | null): string | null => {
@@ -190,8 +226,36 @@ const resolveModeKey = (modeName?: string | null): string | null => {
     : MODE_INTERVALS[normalized]
       ? normalized
       : MODE_INTERVALS[normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase()]
-        ? normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase()
-        : null;
+      ? normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase()
+      : null;
+};
+
+const getModeDegreeLabels = (modeKey: string, length: number): string[] => {
+  const resolved = resolveModeKey(modeKey) ?? modeKey;
+  const explicit = MODE_DEGREE_LABELS[resolved];
+  if (explicit && explicit.length >= length) {
+    return explicit.slice(0, length);
+  }
+  const majorDegrees = ["1", "2", "3", "4", "5", "6", "7"];
+  const intervals = MODE_INTERVALS[resolved] ?? MODE_INTERVALS.Ionian;
+  const majorIntervals = MODE_INTERVALS.Ionian;
+  return intervals.slice(0, length).map((interval, idx) => {
+    const base = majorDegrees[idx] ?? `${idx + 1}`;
+    const diff = interval - (majorIntervals[idx] ?? interval);
+    if (diff === -1) {
+      if (base === "3" || base === "6" || base === "7") {
+        return `min${base}`;
+      }
+      return `♭${base}`;
+    }
+    if (diff === 1) {
+      if (base === "4") {
+        return `aug${base}`;
+      }
+      return `♯${base}`;
+    }
+    return base;
+  });
 };
 
 
@@ -218,6 +282,8 @@ type FretboardOverlaySet = {
   useOutline?: boolean;
   outlineColor?: string;
   strokeWidth?: number;
+  categorical?: boolean;
+  degreeLabels?: string[];
 };
 
 function buildMarkersForPositions(
@@ -352,6 +418,7 @@ function isPitchClassMatrix(value: unknown): value is unknown[][] {
 
 function CompactApp() {
   const [serverUrl, setServerUrl] = useState<string>(defaultServer);
+  const [inputSource, setInputSource] = useState<"tonnetz" | "musicxml">("tonnetz");
   const [preset, setPreset] = useState<AnalysisPreset>("ModalDiatonic");
   const [progressionText, setProgressionText] = useState<string>(DEFAULT_PROGRESSION);
   const [isSubmitting, setSubmitting] = useState<boolean>(false);
@@ -391,6 +458,10 @@ function CompactApp() {
           const color = typeof raw.color === "string" ? raw.color : undefined;
           const label = typeof raw.label === "string" ? raw.label : undefined;
           const maxFret = typeof raw.maxFret === "number" ? raw.maxFret : undefined;
+          const categorical = typeof raw.categorical === "boolean" ? raw.categorical : undefined;
+          const degreeLabels = Array.isArray(raw.degreeLabels)
+            ? raw.degreeLabels.map((value: unknown) => String(value))
+            : undefined;
           const notes = Array.isArray(raw.notes) ? raw.notes.map((note: unknown) => String(note)) : undefined;
           const positions = Array.isArray(raw.positions)
             ? (raw.positions as VoiceLeadingStringPosition[])
@@ -400,7 +471,7 @@ function CompactApp() {
               `Overlay entry "${id}" must include a non-empty "notes" array or a non-empty "positions" array.`
             );
           }
-          return { id, color, label, maxFret, notes, positions } satisfies FretboardOverlaySet;
+          return { id, color, label, maxFret, notes, positions, categorical, degreeLabels } satisfies FretboardOverlaySet;
         })
         .filter(Boolean);
 
@@ -645,209 +716,233 @@ function CompactApp() {
   return (
     <div className="app">
       <h1>Harmonic Function Analyzer</h1>
-      <p>
-        Submit a series of pitch-class sets (strings or integers mod 12) to call the backend
-        <code>analyze</code> endpoint. The request is made directly from your browser, so ensure the
-        server is reachable (CORS enabled).
-      </p>
+      <div className="input-source-tabs">
+        <button
+          type="button"
+          className={inputSource === "tonnetz" ? "tab-button active" : "tab-button"}
+          onClick={() => setInputSource("tonnetz")}
+        >
+          Tonnetz &amp; Manual
+        </button>
+        <button
+          type="button"
+          className={inputSource === "musicxml" ? "tab-button active" : "tab-button"}
+          onClick={() => setInputSource("musicxml")}
+        >
+          MusicXML Query
+        </button>
+      </div>
 
-      <form onSubmit={handleSubmit}>
-        <div className="field">
-          <label htmlFor="server">Server URL</label>
-          <input
-            id="server"
-            type="url"
-            required
-            value={serverUrl}
-            onChange={(event) => setServerUrl(event.target.value)}
-            placeholder="http://localhost:8080"
-            autoComplete="off"
-          />
-        </div>
+      {inputSource === "musicxml" ? (
+        <MusicXmlExplorer serverUrl={serverUrl} onServerUrlChange={setServerUrl} />
+      ) : (
+        <>
+          <p>
+            Submit a series of pitch-class sets (strings or integers mod 12) to call the backend
+            <code>analyze</code> endpoint. The request is made directly from your browser, so ensure the
+            server is reachable (CORS enabled).
+          </p>
 
-        <div className="field">
-          <label htmlFor="preset">Preset</label>
-          <select
-            id="preset"
-            value={preset}
-            onChange={(event) => setPreset(event.target.value as AnalysisPreset)}
-          >
-            {PRESET_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
+          <form onSubmit={handleSubmit}>
+            <div className="field">
+              <label htmlFor="server">Server URL</label>
+              <input
+                id="server"
+                type="url"
+                required
+                value={serverUrl}
+                onChange={(event) => setServerUrl(event.target.value)}
+                placeholder="http://localhost:8080"
+                autoComplete="off"
+              />
+            </div>
 
-        <div className="field">
-          <label htmlFor="progression">Progression (JSON array of pitch-class arrays)</label>
-          <textarea
-            id="progression"
-            value={progressionText}
-            onChange={(event) => setProgressionText(event.target.value)}
-            spellCheck={false}
-          />
-          <small>
-            Strings are treated as chromatic names (&ldquo;C#&rdquo;, &ldquo;Bb&rdquo;), numbers as
-            mod-12 pitch classes.
-          </small>
-        </div>
+            <div className="field">
+              <label htmlFor="preset">Preset</label>
+              <select
+                id="preset"
+                value={preset}
+                onChange={(event) => setPreset(event.target.value as AnalysisPreset)}
+              >
+                {PRESET_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div className="actions">
-          <button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? "Analyzing…" : "Analyze progression"}
-          </button>
-          {isSubmitting && (
-            <button
-              type="button"
-              className="cancel-button"
-              onClick={() => {
-                controllerRef.current?.abort();
-              }}
-            >
-              Cancel request
-            </button>
+            <div className="field">
+              <label htmlFor="progression">Progression (JSON array of pitch-class arrays)</label>
+              <textarea
+                id="progression"
+                value={progressionText}
+                onChange={(event) => setProgressionText(event.target.value)}
+                spellCheck={false}
+              />
+              <small>
+                Strings are treated as chromatic names (&ldquo;C#&rdquo;, &ldquo;Bb&rdquo;), numbers as
+                mod-12 pitch classes.
+              </small>
+            </div>
+
+            <div className="actions">
+              <button type="submit" disabled={isSubmitting}>
+                {isSubmitting ? "Analyzing…" : "Analyze progression"}
+              </button>
+              {isSubmitting && (
+                <button
+                  type="button"
+                  className="cancel-button"
+                  onClick={() => {
+                    controllerRef.current?.abort();
+                  }}
+                >
+                  Cancel request
+                </button>
+              )}
+              {status && <span className="status success">{status}</span>}
+              {error && <span className="status error">{error}</span>}
+            </div>
+          </form>
+
+          {response && (
+            <div className="field">
+              <label>Response</label>
+              <pre>{JSON.stringify(response, null, 2)}</pre>
+            </div>
           )}
-          {status && <span className="status success">{status}</span>}
-          {error && <span className="status error">{error}</span>}
-        </div>
-      </form>
 
-      {response && (
-        <div className="field">
-          <label>Response</label>
-          <pre>{JSON.stringify(response, null, 2)}</pre>
-        </div>
-      )}
+          <section>
+            <h2>Tonnetz Tiling Explorer</h2>
+            <p>
+              Render the Ammann–Beekner tiling for a chosen interval set and diatonic degree. The backend
+              provides pitch assignments for each lattice vertex; click or drag across polygons to hear the
+              corresponding chords.
+            </p>
+            <TonnetzWidget serverUrl={serverUrl} />
+          </section>
 
-      <section>
-        <h2>Tonnetz Tiling Explorer</h2>
-        <p>
-          Render the Ammann–Beekner tiling for a chosen interval set and diatonic degree. The backend
-          provides pitch assignments for each lattice vertex; click or drag across polygons to hear the
-          corresponding chords.
-        </p>
-        <TonnetzWidget serverUrl={serverUrl} />
-      </section>
+          <hr className="divider" />
 
-      <hr className="divider" />
+          <section>
+            <h2>Voice-Leading Fretting Optimizer</h2>
+            <p>
+              Submit a tuning and a list of pitch-class sets to call the <code>voice-leading</code>{" "}
+              endpoint. The response is rendered as a sequence of interactive fretboard diagrams using{" "}
+              <a href="https://moonwave99.github.io/fretboard.js/documentation-fretboard.html">Fretboard.js</a>.
+            </p>
+            <p className="hint">
+              Try the Mozart example progression (same as the analyzer above) to see a sample fretboard
+              layout.
+            </p>
 
-      <section>
-        <h2>Voice-Leading Fretting Optimizer</h2>
-        <p>
-          Submit a tuning and a list of pitch-class sets to call the <code>voice-leading</code>{" "}
-          endpoint. The response is rendered as a sequence of interactive fretboard diagrams using{" "}
-          <a href="https://moonwave99.github.io/fretboard.js/documentation-fretboard.html">Fretboard.js</a>.
-        </p>
-        <p className="hint">
-          Try the Mozart example progression (same as the analyzer above) to see a sample fretboard
-          layout.
-        </p>
+            <form onSubmit={handleVoiceLeadingSubmit}>
+              <div className="field">
+                <label htmlFor="vl-tuning">Tuning (JSON array)</label>
+                <input
+                  id="vl-tuning"
+                  value={voiceTuningText}
+                  onChange={(event) => setVoiceTuningText(event.target.value)}
+                  spellCheck={false}
+                />
+              </div>
 
-        <form onSubmit={handleVoiceLeadingSubmit}>
-          <div className="field">
-            <label htmlFor="vl-tuning">Tuning (JSON array)</label>
-            <input
-              id="vl-tuning"
-              value={voiceTuningText}
-              onChange={(event) => setVoiceTuningText(event.target.value)}
-              spellCheck={false}
-            />
-          </div>
+              <div className="field">
+                <label htmlFor="vl-progression">Progression (JSON array of pitch-class arrays)</label>
+                <textarea
+                  id="vl-progression"
+                  value={voiceProgressionText}
+                  onChange={(event) => setVoiceProgressionText(event.target.value)}
+                  spellCheck={false}
+                />
+              </div>
 
-          <div className="field">
-            <label htmlFor="vl-progression">Progression (JSON array of pitch-class arrays)</label>
-            <textarea
-              id="vl-progression"
-              value={voiceProgressionText}
-              onChange={(event) => setVoiceProgressionText(event.target.value)}
-              spellCheck={false}
-            />
-          </div>
+              <div className="field">
+                <label htmlFor="vl-max">Max candidates per chord</label>
+                <input
+                  id="vl-max"
+                  type="number"
+                  min={1}
+                  value={voiceMaxCandidates}
+                  onChange={(event) => setVoiceMaxCandidates(event.target.value)}
+                />
+                <small>
+                  Controls how many candidate frettings are considered for each chord (defaults to 12).
+                </small>
+              </div>
 
-        <div className="field">
-          <label htmlFor="vl-max">Max candidates per chord</label>
-          <input
-            id="vl-max"
-            type="number"
-              min={1}
-              value={voiceMaxCandidates}
-              onChange={(event) => setVoiceMaxCandidates(event.target.value)}
-            />
-            <small>
-              Controls how many candidate frettings are considered for each chord (defaults to 12).
-            </small>
-        </div>
-
-        <div className="field">
-          <label htmlFor="vl-overlays">Additional overlays (JSON)</label>
-          <textarea
-            id="vl-overlays"
-            value={overlayText}
-            onChange={(event) => setOverlayText(event.target.value)}
-            spellCheck={false}
-            placeholder='[
+              <div className="field">
+                <label htmlFor="vl-overlays">Additional overlays (JSON)</label>
+                <textarea
+                  id="vl-overlays"
+                  value={overlayText}
+                  onChange={(event) => setOverlayText(event.target.value)}
+                  spellCheck={false}
+                  placeholder='[
   { "label": "Scale notes", "color": "#38bdf8", "notes": ["C", "D", "E", "F", "G", "A", "B"] }
 ]'
-          />
-          <small>
-            Provide extra note sets or explicit positions to overlay. Each entry may include
-            <code>notes</code>, <code>color</code>, <code>label</code>, and <code>maxFret</code>.
-          </small>
-          {overlayParseError && <span className="status error">{overlayParseError}</span>}
-        </div>
+                />
+                <small>
+                  Provide extra note sets or explicit positions to overlay. Each entry may include
+                  <code>notes</code>, <code>color</code>, <code>label</code>, and <code>maxFret</code>.
+                </small>
+                {overlayParseError && <span className="status error">{overlayParseError}</span>}
+              </div>
 
-        <div className="actions">
-          <button type="submit" disabled={isVoiceSubmitting}>
-              {isVoiceSubmitting ? "Computing…" : "Optimize frettings"}
-            </button>
+              <div className="actions">
+                <button type="submit" disabled={isVoiceSubmitting}>
+                  {isVoiceSubmitting ? "Computing…" : "Optimize frettings"}
+                </button>
             <button
               type="button"
               className="secondary-button"
               onClick={() => {
-    setVoiceTuningText(DEFAULT_TUNING);
-    setVoiceProgressionText(DEFAULT_PROGRESSION);
-    setVoiceTuningDisplay(normaliseTuningEntries(tuningStringList));
-              }}
+                    const defaultStrings = Array.from(DEFAULT_TUNING_LIST);
+                    setVoiceTuningText(DEFAULT_TUNING);
+                    setVoiceProgressionText(DEFAULT_PROGRESSION);
+                    setVoiceTuningDisplay(normaliseTuningEntries(defaultStrings));
+                  }}
             >
               Load Mozart example
             </button>
-            {isVoiceSubmitting && (
-              <button
-                type="button"
-                className="cancel-button"
-                onClick={() => {
-                  voiceControllerRef.current?.abort();
-                }}
-              >
-              Cancel voice-leading
-            </button>
-          )}
-          {voiceStatus && <span className="status success">{voiceStatus}</span>}
-          {voiceError && <span className="status error">{voiceError}</span>}
-        </div>
-        <div className="actions">
-          <button
-            type="button"
-            onClick={runMozartDemo}
-            disabled={isDemoRunning || isVoiceSubmitting}
-          >
-            {isDemoRunning ? "Running demo…" : "Run Mozart demo"}
-          </button>
-        </div>
-      </form>
+                {isVoiceSubmitting && (
+                  <button
+                    type="button"
+                    className="cancel-button"
+                    onClick={() => {
+                      voiceControllerRef.current?.abort();
+                    }}
+                  >
+                    Cancel voice-leading
+                  </button>
+                )}
+                {voiceStatus && <span className="status success">{voiceStatus}</span>}
+                {voiceError && <span className="status error">{voiceError}</span>}
+              </div>
+              <div className="actions">
+                <button
+                  type="button"
+                  onClick={runMozartDemo}
+                  disabled={isDemoRunning || isVoiceSubmitting}
+                >
+                  {isDemoRunning ? "Running demo…" : "Run Mozart demo"}
+                </button>
+              </div>
+            </form>
 
-      {voiceResponse && (
-        <VoiceLeadingResult
-          response={voiceResponse}
-            tuning={voiceTuningDisplay}
-            analysisSteps={response?.steps}
-            customOverlays={customOverlays}
-            serverUrl={serverUrl}
-          />
-        )}
-      </section>
+            {voiceResponse && (
+              <VoiceLeadingResult
+                response={voiceResponse}
+                tuning={voiceTuningDisplay}
+                analysisSteps={response?.steps}
+                customOverlays={customOverlays}
+                serverUrl={serverUrl}
+              />
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -955,19 +1050,16 @@ function VoiceLeadingResult({ response, tuning, analysisSteps, customOverlays, s
           const scalePitchClassesRaw = Array.isArray(analysisStep?.scalePitchClasses)
             ? analysisStep!.scalePitchClasses!.map((value) => normalizePitchClass(Number(value)))
             : undefined;
-          const scalePitchClasses = scalePitchClassesRaw && scalePitchClassesRaw.length > 0
-            ? scalePitchClassesRaw
-            : computedScalePitchClasses && computedScalePitchClasses.length > 0
+          const scalePitchClasses =
+            computedScalePitchClasses && computedScalePitchClasses.length > 0
               ? computedScalePitchClasses
-              : cachedScaleNumbers;
+              : scalePitchClassesRaw && scalePitchClassesRaw.length > 0
+                ? scalePitchClassesRaw
+                : cachedScaleNumbers;
           const scalePitchClassNames =
             analysisStep?.scalePitchClassNames && analysisStep.scalePitchClassNames.length > 0
               ? analysisStep.scalePitchClassNames
-              : computedScalePitchClasses
-              ? computedScalePitchClasses.map((pc) => CHROMATIC_NAMES[pc] ?? String(pc))
-              : scaleNotes.length > 0
-              ? scaleNotes
-              : cachedScaleNotes;
+              : scalePitchClasses.map((pc) => formatPitchClassLabel(pc));
           const scaleDeviationPitchClassesRaw = Array.isArray(analysisStep?.scaleDeviationPitchClasses)
             ? analysisStep!.scaleDeviationPitchClasses!.map((value) => normalizePitchClass(Number(value)))
             : cachedScaleInfo?.diffPitchClasses
@@ -981,7 +1073,7 @@ function VoiceLeadingResult({ response, tuning, analysisSteps, customOverlays, s
               ? analysisStep.scaleDeviationPitchClassNames
               : cachedScaleInfo?.diffPitchClassNames && cachedScaleInfo.diffPitchClassNames.length > 0
               ? cachedScaleInfo.diffPitchClassNames
-              : scaleDeviationPitchClasses.map((pc) => CHROMATIC_NAMES[pc] ?? String(pc));
+              : scaleDeviationPitchClasses.map((pc) => formatPitchClassLabel(pc));
           const tonalityPc = typeof step.tonality === "number" ? ((step.tonality % 12) + 12) % 12 : undefined;
           let resolvedRoot: string | undefined;
           if (
@@ -1008,14 +1100,24 @@ function VoiceLeadingResult({ response, tuning, analysisSteps, customOverlays, s
           const baseOverlays: FretboardOverlaySet[] = [];
 
           let scaleOverlay: FretboardOverlaySet | null = null;
+          let scaleDegreeLabels: string[] = [];
           if (scaleNotes.length > 0) {
+            const degreeModeKey = resolvedModeKey ?? "Ionian";
+            const backendDegreeLabels =
+              analysisStep?.scaleDegreeLabels &&
+              analysisStep.scaleDegreeLabels.length === scalePitchClasses.length
+                ? analysisStep.scaleDegreeLabels
+                : undefined;
+            scaleDegreeLabels =
+              backendDegreeLabels ?? getModeDegreeLabels(degreeModeKey, scalePitchClasses.length);
             scaleOverlay = {
               id: `scale-${step.index}`,
               notes: scaleNotes,
               label: scaleLabel,
               scaleMode: analysisStep?.mode,
               scaleRoot: resolvedRoot,
-              pitchClassNumbers: scalePitchClasses
+              pitchClassNumbers: scalePitchClasses,
+              degreeLabels: scaleDegreeLabels
             };
             console.debug("scale overlay", {
               chordIndex: step.index,
@@ -1191,6 +1293,8 @@ function FretboardOverlay({ tuning, overlays, serverUrl }: FretboardOverlayProps
           useOutline: overlay.useOutline ?? false,
           outlineColor: overlay.outlineColor ?? null,
           strokeWidth: overlay.strokeWidth ?? null,
+          categorical: overlay.categorical ?? false,
+          degreeLabels: overlay.degreeLabels ?? null,
           notesLength: overlay.notes?.length ?? 0,
           positionsLength: overlay.positions?.length ?? 0
         }))
@@ -1348,13 +1452,16 @@ function FretboardOverlay({ tuning, overlays, serverUrl }: FretboardOverlayProps
         const isScaleOverlay = (overlayInfo: FretboardOverlaySet | undefined) =>
           Boolean(overlayInfo?.scaleMode || overlayInfo?.scaleRoot);
 
-        const colorMapCache = new Map<string, Map<number, string>>();
-        const getViridisColor = (index: number) => VIRIDIS_COLORS[index % VIRIDIS_COLORS.length];
-        const createColorMap = (values: number[]) => {
+        const categoricalColorMapCache = new Map<string, Map<number, string>>();
+        const scaleColorMapCache = new Map<string, Map<number, string>>();
+        const createColorMap = (
+          values: number[],
+          palette: readonly string[]
+        ): Map<number, string> => {
           const unique = Array.from(new Set(values.map((value) => ((value % 12) + 12) % 12)));
           const map = new Map<number, string>();
           unique.forEach((pitchClass, idx) => {
-            map.set(pitchClass, getViridisColor(idx));
+            map.set(pitchClass, palette[idx % palette.length]!);
           });
           return map;
         };
@@ -1363,7 +1470,9 @@ function FretboardOverlay({ tuning, overlays, serverUrl }: FretboardOverlayProps
           const overlayInfo = overlayMap.get(noteSet.id);
           const groupId = overlayInfo?.id ?? noteSet.id;
           const baseColor = overlayInfo?.color;
-          const useViridis = isScaleOverlay(overlayInfo);
+          const useCategorical = overlayInfo?.categorical === true;
+          const applyScalePalette =
+            isScaleOverlay(overlayInfo) && !useCategorical && !(overlayInfo?.useOutline ?? false);
           const useOutline = overlayInfo?.useOutline ?? false;
           const outlineColor = overlayInfo?.outlineColor ?? baseColor ?? DEFAULT_SCALE_DIFF_OUTLINE_COLOR;
           const strokeWidth = overlayInfo?.strokeWidth ?? DEFAULT_SCALE_DIFF_STROKE_WIDTH;
@@ -1378,35 +1487,67 @@ function FretboardOverlay({ tuning, overlays, serverUrl }: FretboardOverlayProps
             noteSet.label ??
             undefined;
           const colorLookup = (() => {
-            if (!useViridis) {
-              return undefined;
+            const sourceValues =
+              noteSet.pitchClasses && noteSet.pitchClasses.length > 0
+                ? noteSet.pitchClasses
+                : overlayInfo?.pitchClassNumbers ?? [];
+            const cacheKey = JSON.stringify(sourceValues);
+            if (useCategorical) {
+              if (categoricalColorMapCache.has(cacheKey)) {
+                return categoricalColorMapCache.get(cacheKey);
+              }
+              const created = createColorMap(sourceValues, CATEGORICAL_COLORS);
+              categoricalColorMapCache.set(cacheKey, created);
+              return created;
             }
-            const cached = colorMapCache.get(noteSet.id);
-            if (cached) {
-              return cached;
+            if (applyScalePalette) {
+              if (scaleColorMapCache.has(cacheKey)) {
+                return scaleColorMapCache.get(cacheKey);
+              }
+              const created = createColorMap(sourceValues, VIRIDIS_COLORS);
+              scaleColorMapCache.set(cacheKey, created);
+              return created;
             }
-            const created = createColorMap(noteSet.pitchClasses ?? []);
-            colorMapCache.set(noteSet.id, created);
-            return created;
+            return undefined;
           })();
 
           return noteSet.occurrences.map((occurrence) => {
             const stringNumber = mapBackendStringToFretboard(occurrence.string, tuning.length);
             const pitchClass = ((occurrence.pitchClass % 12) + 12) % 12;
-            const assignedColor = useOutline
-              ? "transparent"
-              : colorLookup?.get(pitchClass) ?? baseColor;
-            const markerGroup = colorLookup && !useOutline ? `${groupId}-${pitchClass}` : groupId;
-            const markerLabel =
-              useViridis && (occurrence.noteName || occurrence.pitchClassName)
-                ? occurrence.noteName ?? occurrence.pitchClassName
-                : overlayLabel ?? occurrence.noteName ?? occurrence.pitchClassName;
+            const paletteColor = colorLookup?.get(pitchClass);
+            const assignedColor =
+              useCategorical || applyScalePalette
+                ? paletteColor ?? baseColor
+                : baseColor;
+            const markerGroup =
+              (useCategorical || applyScalePalette) && paletteColor && !useOutline
+                ? `${groupId}-${pitchClass}`
+                : groupId;
+            let labelText = formatPitchClassLabel(pitchClass);
+            if (overlayInfo?.degreeLabels && overlayInfo.pitchClassNumbers?.length) {
+              const idx = overlayInfo.pitchClassNumbers.findIndex(
+                (pc) => normalizePitchClass(pc) === pitchClass
+              );
+              if (idx >= 0) {
+                const degreeLabel = overlayInfo.degreeLabels[idx];
+                if (degreeLabel && degreeLabel.length > 0) {
+                  labelText = `${degreeLabel}\n${labelText}`;
+                }
+              }
+            }
+            if (!labelText && (occurrence.noteName || occurrence.pitchClassName || overlayLabel)) {
+              labelText =
+                occurrence.noteName ??
+                occurrence.pitchClassName ??
+                overlayLabel ??
+                labelText;
+            }
             return {
               string: stringNumber,
               fret: occurrence.fret,
-              label: markerLabel,
+              label: labelText,
               group: markerGroup,
-              color: assignedColor,
+              color: useOutline ? "transparent" : assignedColor,
               outlineColor: useOutline ? outlineColor : undefined,
               strokeWidth: useOutline ? strokeWidth : undefined
             } satisfies OverlayMarker;
